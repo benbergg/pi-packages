@@ -1,0 +1,119 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { MANAGED_MARKER, renderTabConfig, validateTabConfig, type TabConfig } from '../src/tabconfig.ts';
+
+const leaf = (id: string, extra: Record<string, unknown> = {}) => ({ id, type: 'terminal' as const, ...extra });
+
+test('渲染转义引号、反斜杠与换行，字段顺序固定且逐字节稳定', () => {
+  const config: TabConfig = {
+    name: 'a"b\\c',
+    title: 'line1\nline2\ttab',
+    color: 'blue',
+    panes: [
+      { id: 'root', split: 'vertical', children: ['one', 'two'] },
+      leaf('one', { directory: '/tmp/a b', shell: '/bin/zsh' }),
+      leaf('two', { directory: '/tmp', isFocused: true }),
+    ],
+    params: { repo: { type: 'repo', description: 'Repository', default: '/tmp' } },
+  };
+  const text = renderTabConfig(config);
+  assert.equal(text, [
+    MANAGED_MARKER,
+    'name = "a\\"b\\\\c"',
+    'title = "line1\\nline2\\ttab"',
+    'color = "blue"',
+    '',
+    '[[panes]]',
+    'id = "root"',
+    'split = "vertical"',
+    'children = ["one", "two"]',
+    '',
+    '[[panes]]',
+    'id = "one"',
+    'type = "terminal"',
+    'directory = "/tmp/a b"',
+    'shell = "/bin/zsh"',
+    '',
+    '[[panes]]',
+    'id = "two"',
+    'type = "terminal"',
+    'directory = "/tmp"',
+    'is_focused = true',
+    '',
+    '[params.repo]',
+    'type = "repo"',
+    'description = "Repository"',
+    'default = "/tmp"',
+    '',
+  ].join('\n'));
+  assert.equal(renderTabConfig(config), text);
+});
+
+test('commands 空数组与单元素单行输出，多元素多行带尾逗号', () => {
+  const config: TabConfig = {
+    name: 'commands',
+    panes: [
+      { id: 'root', split: 'horizontal', children: ['a', 'b'] },
+      leaf('a', { commands: [] }),
+      leaf('b', { commands: ['pi'] }),
+      leaf('c', { commands: ['cd /tmp', 'pi'] }),
+    ],
+  };
+  const text = renderTabConfig(config);
+  assert.match(text, /^commands = \[\]$/m);
+  assert.match(text, /^commands = \["pi"\]$/m);
+  assert.match(text, /^commands = \[\n {2}"cd \/tmp",\n {2}"pi",\n\]$/m);
+});
+
+test('合法最小配置通过校验', () => {
+  assert.deepEqual(validateTabConfig({ name: 'single', panes: [leaf('main')] }), []);
+  assert.deepEqual(validateTabConfig({
+    name: 'two',
+    panes: [{ id: 'root', split: 'horizontal', children: ['a', 'b'] }, leaf('a'), leaf('b')],
+  }), []);
+});
+
+test('校验逐条拦截非法结构', () => {
+  const cases: [string, TabConfig, RegExp][] = [
+    ['空 name', { name: ' ', panes: [leaf('main')] }, /name 不能为空/],
+    ['空 panes', { name: 'x', panes: [] }, /panes 至少需要一个节点/],
+    ['重复 id', { name: 'x', panes: [{ id: 'root', split: 'horizontal', children: ['a', 'b'] }, leaf('a'), leaf('a'), leaf('b')] }, /重复的 pane id：a/],
+    ['未知子引用', { name: 'x', panes: [{ id: 'root', split: 'horizontal', children: ['a', 'ghost'] }, leaf('a')] }, /不存在的 pane：ghost/],
+    ['不可达节点', { name: 'x', panes: [{ id: 'root', split: 'horizontal', children: ['a', 'b'] }, leaf('a'), leaf('b'), leaf('orphan')] }, /未从根节点可达：orphan/],
+    ['分裂节点仅一个子节点', { name: 'x', panes: [{ id: 'root', split: 'horizontal', children: ['a'] }, leaf('a')] }, /children 至少需要 2 项/],
+    ['分裂方向非法', { name: 'x', panes: [{ id: 'root', split: 'diagonal' as 'horizontal', children: ['a', 'b'] }, leaf('a'), leaf('b')] }, /split 必须为 horizontal 或 vertical/],
+    ['分裂节点带 type', { name: 'x', panes: [{ id: 'root', split: 'horizontal', children: ['a', 'b'], type: 'terminal' } as never, leaf('a'), leaf('b')] }, /分裂节点不得带 type/],
+    ['叶子 type 非法', { name: 'x', panes: [{ id: 'main', type: 'tmux' as never }] }, /type 必须为 terminal、agent 或 cloud/],
+    ['cloud 带 commands', { name: 'x', panes: [{ id: 'main', type: 'cloud', commands: ['pi'] }] }, /cloud 节点不得带 commands/],
+    ['两个 is_focused', { name: 'x', panes: [{ id: 'root', split: 'horizontal', children: ['a', 'b'] }, leaf('a', { isFocused: true }), leaf('b', { isFocused: true })] }, /is_focused 至多只能有一个为真/],
+    ['未声明模板变量', { name: 'x', panes: [leaf('main', { directory: '{{repo}}', commands: ['cd {{base_branch}}'] })] }, /未声明的模板变量：\{\{repo\}\}/],
+    ['未声明的 title 变量', { name: 'x', title: '{{branch}}', panes: [leaf('main')] }, /title 使用了未声明的模板变量：\{\{branch\}\}/],
+    ['非法参数类型', { name: 'x', panes: [leaf('main')], params: { repo: { type: 'folder' as 'repo' } } }, /参数 repo：type 必须为 text、branch 或 repo/],
+    ['非法参数名', { name: 'x', panes: [leaf('main')], params: { 'a b': { type: 'text' } } }, /参数名不合法：a b/],
+  ];
+  for (const [label, config, expected] of cases) {
+    const errors = validateTabConfig(config);
+    assert.ok(errors.some(error => expected.test(error)), `${label} 应命中 ${expected}，实际：${JSON.stringify(errors)}`);
+  }
+});
+
+test('校验拦截引用成环', () => {
+  const config: TabConfig = {
+    name: 'cycle',
+    panes: [
+      { id: 'root', split: 'horizontal', children: ['b', 'b'] },
+      { id: 'b', split: 'vertical', children: ['root', 'b'] },
+    ],
+  };
+  assert.ok(validateTabConfig(config).some(error => /成环/.test(error)));
+});
+
+test('已声明参数与保留变量可被引用', () => {
+  const config: TabConfig = {
+    name: 'ok',
+    title: '{{autogenerated_branch_name}}',
+    panes: [leaf('main', { directory: '{{repo}}', commands: ['cd {{repo}}', 'git checkout {{base_branch}}'] })],
+    params: { repo: { type: 'repo' }, base_branch: { type: 'branch' } },
+  };
+  assert.deepEqual(validateTabConfig(config), []);
+});

@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{PAGE_TITLE}}</title>
+  <style>
+{{INLINE_CSS}}
+  </style>
+</head>
+<body class="{{STAGE_CLASS}}">
+  <div class="reading-progress" id="reading-progress"></div>
+
+  <header class="topbar">
+    <div class="header-left">
+      <span class="badge stage-badge" id="stage-badge"><span class="stage-dot"></span><span id="stage-badge-text"></span></span>
+      <span class="badge round" id="round-badge"></span>
+      <h1 class="title" id="doc-title"></h1>
+    </div>
+    <div class="header-actions">
+      <div class="segmented" id="view-tabs" style="display:none">
+        <button class="seg-btn active" id="tab-doc" type="button">交付报告</button>
+        <button class="seg-btn" id="tab-diff" type="button">Git Diff <span class="count-pill" id="diff-count-badge" style="display:none"></span></button>
+      </div>
+      <button class="ghost" id="toggle-raw" type="button" title="切换 Markdown 原文">原文</button>
+      <button class="ghost" id="copy-path" type="button" title="复制文档路径">复制路径</button>
+      <button class="ghost" id="toggle-focus" type="button" title="收起侧边栏专注阅读">专注阅读</button>
+      <button class="ghost icon-btn" id="toggle-theme" type="button" title="切换浅色/深色主题" aria-label="切换主题">深色</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-tabs" role="tablist">
+        <button class="sidebar-tab active" id="aside-tab-toc" type="button" role="tab" aria-selected="true">文档目录</button>
+        <button class="sidebar-tab" id="aside-tab-meta" type="button" role="tab" aria-selected="false">任务信息 <span class="count-pill" id="meta-badge" style="display:none"></span></button>
+      </div>
+
+      <div class="sidebar-panel" id="aside-panel-toc">
+        <div class="card toc-card">
+          <div class="card-head">
+            <h3>章节导航</h3>
+            <span class="muted-small" id="toc-count"></span>
+          </div>
+          <ul class="toc" id="toc-list"></ul>
+          <div class="empty-hint" id="toc-empty" style="display:none">当前文档暂无标题章节</div>
+        </div>
+        <div class="card compact-meta-card">
+          <div class="meta-line"><strong>目标：</strong><span id="toc-goal-preview"></span></div>
+          <div class="meta-line meta-path" id="toc-path-preview"></div>
+        </div>
+      </div>
+
+      <div class="sidebar-panel" id="aside-panel-meta" style="display:none">
+        <div class="card">
+          <h3>任务与范围</h3>
+          <div class="meta-line"><strong>目标：</strong><span id="meta-goal"></span></div>
+          <div class="meta-line" id="meta-scope-wrap" style="display:none"><strong>范围与影响：</strong><span id="meta-scope"></span></div>
+          <div class="meta-line meta-path" id="meta-path"></div>
+        </div>
+
+        <div class="card" id="risk-card" style="display:none">
+          <h3>风险与改动概览</h3>
+          <pre class="pre-summary" id="risk-summary"></pre>
+        </div>
+
+        <div class="card" id="close-card" style="display:none">
+          <h3>结项沉淀预览</h3>
+          <pre class="pre-summary" id="close-summary"></pre>
+        </div>
+
+        <div class="card" id="milestones-card" style="display:none">
+          <div class="card-head">
+            <h3>里程碑</h3>
+            <span class="muted-small" id="milestones-stat"></span>
+          </div>
+          <div class="progress-track" id="milestones-progress-wrap" style="display:none">
+            <div class="progress-fill" id="milestones-progress"></div>
+          </div>
+          <ul class="meta-list" id="milestones-list"></ul>
+        </div>
+
+        <div class="card" id="decisions-card" style="display:none">
+          <h3>已确认决策</h3>
+          <ul class="meta-list" id="decisions-list"></ul>
+        </div>
+
+        <div class="card" id="history-card" style="display:none">
+          <h3>历史审核记录</h3>
+          <div id="history-list"></div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="doc-card">
+      <div class="doc-meta-strip" id="doc-meta-strip">
+        <span class="doc-meta-path" id="doc-strip-path"></span>
+        <span class="doc-meta-stats" id="doc-strip-stats"></span>
+      </div>
+      <div class="notice-box" id="collab-notice" style="display:none"></div>
+      <article class="markdown" id="doc-rendered"></article>
+      <pre class="raw-view" id="doc-raw" style="display:none"></pre>
+      <section id="diff-rendered" style="display:none"></section>
+    </main>
+  </div>
+
+  <button type="button" class="selection-popover" id="selection-popover" style="display:none">+ 批注选中内容</button>
+  <button type="button" class="back-top-btn" id="btn-back-top" title="回到顶部" aria-label="回到顶部">↑</button>
+
+  <div class="mermaid-modal" id="mermaid-modal" style="display:none" role="dialog" aria-modal="true" aria-label="图表全屏预览">
+    <div class="mermaid-modal-bar">
+      <div class="mermaid-modal-left">
+        <span class="mermaid-modal-title">Mermaid 图表全屏预览</span>
+        <span class="mermaid-modal-hint">拖拽平移 · Ctrl/双指缩放 · +/-/0/1</span>
+      </div>
+      <div class="mermaid-modal-actions">
+        <button type="button" class="ghost" id="modal-zoom-out" title="缩小 (-)">−</button>
+        <span class="zoom-label" id="modal-zoom-label">100%</span>
+        <button type="button" class="ghost" id="modal-zoom-in" title="放大 (+)">+</button>
+        <button type="button" class="ghost" id="modal-zoom-actual" title="原始大小 100% (1)">1:1</button>
+        <button type="button" class="ghost" id="modal-zoom-fit-width" title="适配窗口宽度">适宽</button>
+        <button type="button" class="ghost" id="modal-zoom-fit" title="完整适配窗口 (0)">适配</button>
+        <button type="button" class="ghost" id="modal-close">关闭 (Esc)</button>
+      </div>
+    </div>
+    <div class="mermaid-modal-body" id="mermaid-modal-body"></div>
+  </div>
+
+  <div class="review-dock" id="review-dock">
+    <div class="dock-inner">
+      <div class="result-banner" id="result-banner"></div>
+      <div id="review-form">
+        <div class="dock-drawer" id="dock-drawer" style="display:none">
+          <div class="drawer-head">
+            <div class="drawer-title">
+              <span>审核意见 / 批注</span>
+              <span class="count-pill" id="note-count-badge" style="display:none"></span>
+            </div>
+            <div class="drawer-chips" id="drawer-chips">
+              <button type="button" class="chip-btn" data-chip="补充边界条件与异常分支">边界条件</button>
+              <button type="button" class="chip-btn" data-chip="补充回滚与降级方案">回滚方案</button>
+              <button type="button" class="chip-btn" data-chip="影响范围或依赖说明不够清晰">影响范围</button>
+              <button type="button" class="chip-btn" data-chip="验收标准与测试覆盖待细化">验收标准</button>
+            </div>
+            <button type="button" class="ghost sm" id="btn-collapse-drawer">收起</button>
+          </div>
+          <textarea id="feedback" placeholder="填写审核意见或不通过原因（审核不通过时必填；点击章节旁「+ 批注」或划选正文即可快速引用）"></textarea>
+        </div>
+
+        <div class="dock-bar">
+          <div class="dock-left">
+            <button type="button" class="ghost" id="btn-toggle-drawer">
+              ✎ 填写意见 <span class="count-pill" id="dock-note-pill" style="display:none"></span>
+            </button>
+            <div class="dock-hint" id="dock-hint">审阅完毕后选择「审核通过」进入下一阶段，或打回修改。</div>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-cancel" id="btn-cancel" type="button">暂缓审核</button>
+            <button class="btn btn-reject" id="btn-reject" type="button">✗ 审核不通过</button>
+            <button class="btn btn-secondary-approve" id="btn-approve-code" type="button" style="display:none">✓ 通过代码验收（暂不归档）</button>
+            <button class="btn btn-approve" id="btn-approve" type="button">✓ 审核通过</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script id="review-data" type="application/json">{{REVIEW_DATA_JSON}}</script>{{MERMAID_SCRIPT_TAG}}
+  <script>
+{{INLINE_JS}}
+  </script>
+</body>
+</html>

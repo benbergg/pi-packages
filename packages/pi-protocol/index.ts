@@ -1,0 +1,248 @@
+export const PROTOCOL_VERSION = 1 as const;
+
+export const PI_EVENTS = {
+  WARP_POLICY: 'pi-plan:warp-policy',
+  CLOSE_ADVISORY: 'pi-plan:close-advisory',
+  PLAN_SNAPSHOT: 'pi-plan:snapshot',
+  WARP_CAPABILITIES: 'pi-warp:capabilities',
+  WARP_ASSIGNMENT: 'pi-warp:assignment',
+  WARP_DISPATCHED: 'pi-warp:dispatched',
+  WARP_REPORTED: 'pi-warp:reported',
+  WARP_ABORTED: 'pi-warp:aborted',
+  UI_PROMPT_BRIDGE: 'pi-warp:ui-prompt-bridge',
+} as const;
+
+export type PiEventName = (typeof PI_EVENTS)[keyof typeof PI_EVENTS];
+
+export type WorkspaceMode = 'shared' | 'worktree';
+
+export type LaunchMode = 'tab' | 'headless' | 'split';
+
+export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export type TaskProgress =
+  | { state: 'completed' }
+  | { state: 'partial' | 'blocked' | 'needs_help'; reason: string; dependsOn?: string };
+
+export type TaskOutcomeStatus = '已回报' | '失败' | '已中止' | '需核实';
+
+export interface EventBusLike {
+  emit(event: string, data: unknown): void;
+}
+
+export interface WarpPolicySnapshot {
+  protocolVersion: number;
+  ready: boolean;
+  taskPolicy?: boolean;
+  grant?: object;
+  scope?: string;
+  allowedTools?: string[];
+  memberBriefs?: Record<string, string>;
+  barrier?: boolean;
+}
+
+export interface WarpCapabilities {
+  protocolVersion: number;
+  available: boolean;
+  launchModes: readonly LaunchMode[];
+  supportsAutoFallback: boolean;
+  supportsWatchdog: boolean;
+}
+
+export interface WarpAssignmentState {
+  protocolVersion: number;
+  mode?: WorkspaceMode;
+  allowedTools?: string[];
+}
+
+export interface WarpDispatchedEvent {
+  protocolVersion: number;
+  name: string;
+  taskId: string;
+  mode: WorkspaceMode;
+}
+
+export interface WorkerUsageMetrics {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  totalTokens?: number;
+  cost?: number;
+  turns?: number;
+  toolCalls?: number;
+  durationMs?: number;
+}
+
+export type ReviewIssueCategory = 'fact' | 'gap' | 'bug';
+
+export type PocRedline = 'distorts_result' | 'unauthorized_egress_or_cost' | 'breaks_prod';
+
+export interface ReviewIssue {
+  category: ReviewIssueCategory;
+  fileLine: string;
+  counterexample: string;
+  minFix: string;
+  pocRedline?: PocRedline;
+}
+
+export interface ReviewVerdict {
+  verdict: 'pass' | 'revise';
+  summary: string;
+  blocking: ReviewIssue[];
+  advisory?: Array<{ note: string }>;
+}
+
+export interface WarpReportedEvent {
+  protocolVersion: number;
+  name: string;
+  taskId: string;
+  status: TaskOutcomeStatus;
+  progress?: TaskProgress;
+  text: string;
+  durationMs?: number;
+  usage?: WorkerUsageMetrics;
+  reviewVerdict?: ReviewVerdict;
+}
+
+export interface WarpAbortedEvent {
+  protocolVersion: number;
+  name: string;
+  taskId?: string;
+  reason?: 'manual' | 'closed' | 'crashed' | 'timeout';
+}
+
+export interface CloseAdvisoryEvent {
+  protocolVersion: number;
+  names: string[];
+}
+
+export interface PlanAdvisoryMemberSnapshot {
+  name: string;
+  role?: string;
+  status: string;
+  taskId?: string;
+  sourcesCount?: number;
+  codeRefsCount?: number;
+  risksCount?: number;
+}
+
+export interface PlanSnapshot {
+  protocolVersion: number;
+  active: boolean;
+  plan?: {
+    id: string;
+    title?: string;
+    goal: string;
+    originalGoal?: string;
+    status: string;
+    depth?: string;
+    storage?: string;
+    documents: Record<string, string>;
+    milestoneCount: number;
+    completedMilestones: number;
+    openQuestions: number;
+    decisionCount: number;
+    reviewRounds?: number;
+  };
+  grants?: {
+    execution?: { collaboration: boolean };
+    research?: { scope: string; tools: string[] };
+    advisory?: {
+      mode: string;
+      scope: string;
+      barrier: boolean;
+      tools: string[];
+      members: PlanAdvisoryMemberSnapshot[];
+    };
+    deepReview?: { scope: string };
+  };
+}
+
+export interface UiPromptQuestion {
+  question: string;
+  options: string[];
+  allowOther: boolean;
+}
+
+export interface UiPromptRequest {
+  kind: 'question' | 'permission' | 'confirm' | 'input';
+  title: string;
+  details?: string;
+  questions?: UiPromptQuestion[];
+}
+
+export interface UiPromptAnswer {
+  selected: string[];
+  text?: string;
+}
+
+export type UiPromptResolution =
+  | {
+      status: 'submitted';
+      answers?: UiPromptAnswer[];
+      confirmed?: boolean;
+      text?: string;
+    }
+  | { status: 'cancelled' };
+
+export interface UiPromptBridge {
+  wrap<T>(
+    request: UiPromptRequest,
+    runLocal: (signal: AbortSignal) => Promise<T>,
+    mapRemote: (resolution: UiPromptResolution) => T,
+    parentSignal?: AbortSignal,
+  ): Promise<T>;
+}
+
+export interface UiPromptBridgeSlot {
+  protocolVersion: number;
+  bridge?: UiPromptBridge;
+}
+
+export function queryWarpPolicy(events: EventBusLike | undefined): WarpPolicySnapshot {
+  const snapshot: WarpPolicySnapshot = {
+    protocolVersion: PROTOCOL_VERSION,
+    ready: false,
+  };
+  events?.emit(PI_EVENTS.WARP_POLICY, snapshot);
+  return snapshot;
+}
+
+export function queryWarpCapabilities(events: EventBusLike | undefined): WarpCapabilities {
+  const caps: WarpCapabilities = {
+    protocolVersion: PROTOCOL_VERSION,
+    available: false,
+    launchModes: [],
+    supportsAutoFallback: false,
+    supportsWatchdog: false,
+  };
+  events?.emit(PI_EVENTS.WARP_CAPABILITIES, caps);
+  return caps;
+}
+
+export function queryWarpAssignment(events: EventBusLike | undefined): WarpAssignmentState {
+  const state: WarpAssignmentState = {
+    protocolVersion: PROTOCOL_VERSION,
+  };
+  events?.emit(PI_EVENTS.WARP_ASSIGNMENT, state);
+  return state;
+}
+
+export function queryPlanSnapshot(events: EventBusLike | undefined): PlanSnapshot {
+  const snapshot: PlanSnapshot = {
+    protocolVersion: PROTOCOL_VERSION,
+    active: false,
+  };
+  events?.emit(PI_EVENTS.PLAN_SNAPSHOT, snapshot);
+  return snapshot;
+}
+
+export function queryUiPromptBridge(events: EventBusLike | undefined): UiPromptBridge | undefined {
+  const slot: UiPromptBridgeSlot = {
+    protocolVersion: PROTOCOL_VERSION,
+  };
+  events?.emit(PI_EVENTS.UI_PROMPT_BRIDGE, slot);
+  return slot.bridge;
+}

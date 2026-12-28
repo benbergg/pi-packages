@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "pi-wiki": {
+      "command": "node",
+      "args": ["/Users/lg/workspace/pi-packages/packages/pi-wiki/agy-plugin/mcp/server.mjs"]
+    }
+  }
+}

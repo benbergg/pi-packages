@@ -1,0 +1,344 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  createAgentSession,
+  createEventBus,
+  DefaultResourceLoader,
+  SessionManager,
+  ModelRuntime,
+} from "@earendil-works/pi-coding-agent";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { getKeybindings } from "@earendil-works/pi-tui";
+import { create, load, localDocument, save } from "../src/state.ts";
+import { isPlanStale } from "../src/quality.ts";
+import { PI_EVENTS, PROTOCOL_VERSION } from "../../pi-protocol/index.ts";
+
+async function setupSession(t, { withWarp = true } = {}) {
+  const tmp = mkdtempSync(join(tmpdir(), "plan-replan-delta-"));
+  const agentDir = join(tmp, "agent");
+  const cwd = join(tmp, "project");
+  for (const d of [agentDir, cwd]) mkdirSync(d, { recursive: true });
+  Object.assign(process.env, {
+    PI_OFFLINE: "1",
+    PI_CODING_AGENT_DIR: agentDir,
+    OPENAI_API_KEY: "test-only",
+  });
+  const modelRuntime = await ModelRuntime.create({ agentDir });
+  const model = modelRuntime.getModel("openai", "gpt-4o");
+  assert.ok(model);
+  const paths = [resolve(import.meta.dirname, "../extensions/plan.ts")];
+  if (withWarp) paths.push(resolve(import.meta.dirname, "../../pi-warp/index.ts"));
+  const eventBus = createEventBus();
+  const resourceLoader = new DefaultResourceLoader({
+    agentDir,
+    cwd,
+    eventBus,
+    additionalExtensionPaths: paths,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+  });
+  await resourceLoader.reload();
+  const { session } = await createAgentSession({
+    agentDir,
+    cwd,
+    resourceLoader,
+    modelRuntime,
+    model,
+    sessionManager: SessionManager.inMemory(cwd),
+  });
+  t.after(() => session.dispose());
+
+  const panels = [];
+  const answers = [];
+  const confirms = [];
+  await session.bindExtensions({
+    mode: "tui",
+    uiContext: {
+      setWidget() {},
+      setStatus() {},
+      notify() {},
+      async input() { return undefined; },
+      async custom(factory, options) {
+        const answer = answers.shift();
+        const theme = { fg: (_, text) => text, bold: (text) => text };
+        let result;
+        const panel = await factory(
+          { mode: "fullscreen", terminal: { rows: 50 }, requestRender() {} },
+          theme,
+          getKeybindings(),
+          (v) => { result = v; },
+        );
+        const rows = panel.render(120).map((line) => line.trim());
+        panels.push(rows.join("\n"));
+        const index = typeof answer === "string" ? rows.findIndex((line) => line.endsWith(`. ${answer}`)) : -1;
+        if (typeof answer === "string") assert.notEqual(index, -1, `Option not found: ${answer}\n${rows.join("\n")}`);
+        if (options?.blocked?.kind === "permission") {
+          panel.handleInput(index >= 0 ? rows[index].match(/(\d+)\. /)[1] : "\x1b");
+          if (index >= 0) panel.handleInput("\r");
+        } else {
+          panel.handleInput(index >= 0 ? rows[index].match(/(\d+)\. /)[1] : "\x1b");
+        }
+        panel.dispose();
+        return result;
+      },
+      async select(_title, options) {
+        panels.push([_title, ...options].join("\n"));
+        return answers.shift();
+      },
+      async confirm(title) {
+        confirms.push(title);
+        return false;
+      },
+    },
+  });
+
+  const toolResults = [];
+  const customMessages = [];
+  session.subscribe((ev) => {
+    if (ev.type === "tool_execution_end") toolResults.push({ id: ev.toolCallId, tool: ev.toolName, isError: ev.isError, result: ev.result });
+    if (ev.type === "message_end" && ev.message?.role === "custom") customMessages.push(ev.message);
+  });
+  return { session, cwd, panels, answers, confirms, toolResults, customMessages, eventBus };
+}
+
+function mockTurns(session, turns) {
+  let i = 0;
+  session.agent.streamFunction = () => {
+    const stream = createAssistantMessageEventStream();
+    const turn = turns[i++] ?? { content: [{ type: "text", text: "done" }] };
+    const message = {
+      role: "assistant",
+      content: turn.content,
+      api: "openai-responses",
+      provider: "openai",
+      model: "gpt-4o",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: turn.content.some((c) => c.type === "toolCall") ? "toolUse" : "stop",
+      timestamp: Date.now(),
+    };
+    stream.push({ type: "start", partial: message });
+    stream.push({ type: "done", reason: message.stopReason, message });
+    stream.end();
+    return stream;
+  };
+}
+
+test("replan(target=patch): keeps execution grant, preserves passed milestones, supersedes old decisions, and syncs design section without double approval", async (t) => {
+  const f = await setupSession(t, { withWarp: false });
+  const p = create("小红书日报优化", f.cwd, "local");
+  p.status = "待执行";
+  p.designVersion = 1;
+  p.planDesignVersion = 1;
+  p.decisions = ["正文展示中性和负面笔记", "互动量>=100标红"];
+  p.autoReviewed = { design: true, plan: true };
+  p.milestones = [
+    { name: "M1：23 列 Excel 附件通过验证", evidence: "已通过 151 例" },
+    { name: "M2：预发验收" },
+  ];
+  await localDocument(p, "design", "# 技术方案\n\n## 1. 正文规则\n\n展示中性和负面。\n");
+  await localDocument(p, "plan", "# 实施计划\n\n## 1. 里程碑\n\n- M1：23 列 Excel 附件通过验证\n- M2：预发验收\n");
+  save(p);
+  await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
+
+  f.answers.push("确认并执行");
+  mockTurns(f.session, [
+    {
+      content: [
+        {
+          type: "toolCall",
+          id: "exec1",
+          name: "plan_record",
+          arguments: {
+            action: "request_execution",
+            scope: "仅修改 src/mail 目录并跑单测",
+            grantSpec: { writeGlobs: ["src/mail/**"] },
+          },
+        },
+      ],
+    },
+    {
+      content: [
+        {
+          type: "toolCall",
+          id: "patch1",
+          name: "plan_record",
+          arguments: {
+            action: "replan",
+            target: "patch",
+            docImpact: [{docPath:p.documents.design,sections:['1. 正文规则']},{docPath:p.documents.plan,unchangedReason:'仅列原里程碑，新增项单独跟踪'}],
+            patchMilestone: "M3：仅负面筛选与空标题前30字通过验证",
+            decisionsAppend: ["邮件正文仅展示负面笔记，空标题取正文前30字"],
+            supersedeDecisions: ["中性和负面"],
+            next: "仅改展示和过滤，不改附件与契约",
+          },
+        },
+      ],
+    },
+    {
+      content: [
+        {
+          type: "toolCall",
+          id: "doc1",
+          name: "plan_document",
+          arguments: {
+            kind: "design",
+            intent: 'sync', section: "1. 正文规则",
+            content: "仅展示负面笔记；标题为空时取正文前 30 字。",
+          },
+        },
+      ],
+    },
+    {
+      content: [
+        {
+          type: "toolCall",
+          id: "write1",
+          name: "write",
+          arguments: { path: "src/mail/renderer.ts", content: "export const onlyNegative = true;\n" },
+        },
+      ],
+    },
+    { content: [{ type: "text", text: "patched" }] },
+  ]);
+
+  await f.session.prompt("执行并做局部微调");
+  await new Promise((r) => setImmediate(r));
+  await f.session.waitForIdle();
+
+  const byId = new Map(f.toolResults.map((r) => [r.id, r]));
+  assert.equal(byId.get("patch1")?.isError, false, JSON.stringify(byId.get("patch1")));
+  assert.match(byId.get("patch1")?.result.content[0].text ?? "", /已记录局部微调变更/);
+  assert.match(byId.get("patch1")?.result.content[0].text ?? "", /已归档 1 条被推翻的旧决策/);
+  assert.equal(byId.get("doc1")?.isError, false);
+  assert.equal(byId.get("write1")?.isError, false, "execution grant must remain active after patch replan + design section sync");
+  assert.equal(f.panels.length, 1, "only initial execution confirmation panel should appear; no double approval");
+
+  const saved = load(p.id);
+  assert.equal(saved.status, "执行中");
+  assert.equal(saved.governance?.replanCount ?? 0, 0, "patch replan must not consume replanCount");
+  assert.equal(saved.autoReviewed?.design, true, "patch replan must not clear autoReviewed");
+  assert.equal(saved.milestones[0].evidence, "已通过 151 例", "unrelated passed milestone must stay verified");
+  assert.equal(saved.milestones[2]?.name, "M3：仅负面筛选与空标题前30字通过验证");
+  assert.deepEqual(saved.decisions, ["互动量>=100标红", "邮件正文仅展示负面笔记，空标题取正文前30字"]);
+  assert.deepEqual(saved.supersededDecisions, ["正文展示中性和负面笔记"]);
+  assert.equal(isPlanStale(saved), false, "patch design sync must not falsely mark plan stale");
+});
+
+test("replan(target=design): dedicated replanDesignReviewCount triggers auto-review even when initial pool is exhausted, allows agent_send, skips overwrite confirm, and flags stale verdicts", async (t) => {
+  const f = await setupSession(t, { withWarp: true });
+  const p = create("按公司每轮合并发信架构重构", f.cwd, "local");
+  p.status = "执行中";
+  p.hasExecuted = true;
+  p.designVersion = 1;
+  p.planDesignVersion = 1;
+  p.autoReviewed = { design: true, plan: true };
+  p.autoReviewRounds = { design: 2, plan: 1 };
+  p.governance = { autoReviewCount: 3, replanCount: 0 };
+  p.milestones = [{ name: "M1：同步合并与发信" }];
+  await localDocument(p, "design", "# 技术方案\n\n## 1. 现状\n\n按数据集发信。\n");
+  await localDocument(p, "plan", "# 实施计划\n\n## 1. 里程碑\n\n- M1：同步合并与发信\n");
+  save(p);
+  await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
+
+  mockTurns(f.session, [
+    {
+      content: [
+        {
+          type: "toolCall",
+          id: "rp_design",
+          name: "plan_record",
+          arguments: { action: "replan", target: "design", next: "改为按公司每轮合并发信", docImpact:[{docPath:p.documents.design,sections:['1. 现状']},{docPath:p.documents.plan,sections:['1. 里程碑']}] },
+        },
+      ],
+    },
+    {
+      content: [
+        {
+          type: "toolCall",
+          id: "save_v2",
+          name: "plan_document",
+          arguments: {
+            kind: "design",
+            intent: "revise",
+            content: "# 技术方案 v2\n\n## 1. 现状\n\n按公司每轮合并发信。\n",
+            scope: "每家公司每轮同步合并为一封日报",
+          },
+        },
+      ],
+    },
+    {
+      content: [
+        {
+          type: "toolCall",
+          id: "send_rev",
+          name: "agent_send",
+          arguments: { to: "reviewer", message: "补充：跨日重试不漂移" },
+        },
+      ],
+    },
+    {
+      content: [
+        {
+          type: "toolCall",
+          id: "save_v3",
+          name: "plan_document",
+          arguments: {
+            kind: "design",
+            intent: "revise",
+            content: "# 技术方案 v3\n\n## 1. 现状\n\n按公司每轮合并发信，且增加跨日防漂移。\n",
+          },
+        },
+      ],
+    },
+    { content: [{ type: "text", text: "done" }] },
+  ]);
+
+  await f.session.prompt("架构级重设计并测试评审并发");
+  await new Promise((r) => setImmediate(r));
+  await f.session.waitForIdle();
+
+  const byId = new Map(f.toolResults.map((r) => [r.id, r]));
+  assert.equal(f.confirms.length, 0, "replan(target=design) sets pendingRevision so full rewrite should not prompt overwrite confirm");
+  assert.equal(byId.get("save_v2")?.isError, false);
+  assert.match(
+    byId.get("save_v2")?.result.content[0].text ?? "",
+    /自动深度源码评审/,
+    "major design replan must still trigger auto-review via dedicated replanDesignReviewCount even when autoReviewCount=3",
+  );
+  // agent_send should not be blocked by pi-plan read-only guard (it may fail in pi-warp because no live 'reviewer' member exists, which is NOT a '规划只读' block)
+  const sendText = byId.get("send_rev")?.result.content[0].text ?? "";
+  assert.doesNotMatch(sendText, /规划只读/, "guardDeepReview must allow agent_send from coordinator");
+
+  // Updating design from v2 -> v3 while v2 deep review is in flight must emit stale review warning
+  assert.match(byId.get("save_v3")?.result.content[0].text ?? "", /v2.*在途深度评审.*v3/);
+
+  // Simulate delayed verdict arriving for v2 after design already moved to v3
+  f.eventBus.emit(PI_EVENTS.WARP_REPORTED, {
+    protocolVersion: PROTOCOL_VERSION,
+    name: "reviewer",
+    status: "完成",
+    reviewVerdict: {
+      verdict: "pass",
+      summary: "v2 复审通过",
+      blocking: [],
+      advisory: [],
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  await f.session.waitForIdle();
+
+  const verdictMsg =
+    f.customMessages.find((m) => m.customType === "pi-plan-review-verdict") ??
+    f.session.sessionManager.getEntries().find((e) => e.type === "custom_message" && e.customType === "pi-plan-review-verdict");
+  assert.ok(verdictMsg, "verdict custom message should be emitted");
+  assert.match(verdictMsg.content, /已过期裁决.*v2.*v3/);
+  assert.equal(verdictMsg.details?.stale, true);
+
+  const saved = load(p.id);
+  assert.equal(saved.governance?.replanDesignReviewCount, 1);
+  assert.equal(saved.designVersion, 3);
+});

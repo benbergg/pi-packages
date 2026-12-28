@@ -1,0 +1,13 @@
+{
+  "name": "pi-packages",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test packages/*/test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^5.9.3"
+  }
+}

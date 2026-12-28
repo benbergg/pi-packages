@@ -1,0 +1,19 @@
+{
+  "name": "pi-warp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "pi-warp-ctl": "./bin/pi-warp-ctl.ts"
+  },
+  "pi": { "extensions": ["./index.ts"] },
+  "keywords": ["pi-package"],
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
+    "typebox": "^1.3.27"
+  }
+}

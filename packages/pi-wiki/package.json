@@ -1,0 +1,18 @@
+{
+  "name": "pi-wiki",
+  "version": "0.1.0",
+  "description": "Local developer knowledge base and task-doc lifecycle manager for pi and Obsidian",
+  "type": "module",
+  "keywords": ["pi-package", "wiki", "knowledge-base", "obsidian"],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "pi": {
+    "extensions": ["./extensions"],
+    "skills": ["./skills"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  }
+}
