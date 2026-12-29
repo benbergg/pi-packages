@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { getKeybindings } from "@earendil-works/pi-tui";
-import { create, list, load, save, summary } from "../src/state.ts";
+import { create, dir, list, load, save, summary } from "../src/state.ts";
 import { formatAcceptanceCard } from "../src/risk.ts";
 import { instructions } from "../src/policy.ts";
 import {
@@ -20,8 +20,6 @@ import {
   buildAdvisoryDispatchPrompt,
   buildDynamicCompositionPrompt,
   buildSingleSessionAdvisoryPrompt,
-  DEFAULT_ADVISORS,
-  DEFAULT_RESEARCH_TEAM,
   loadProjectAdvisors,
   normalizeAdvisors,
 } from "../src/advisory.ts";
@@ -31,12 +29,16 @@ import {
   formatConvergenceAuditWarning,
 } from "../src/ledger.ts";
 
-test("loadProjectAdvisors loads .pi-plan/advisors.json, normalizes names, and falls back gracefully", () => {
+const sample = [
+  { name: "agent-dx", role: "Agent DX 顾问", focus: "MCP 工具易用性与错误自愈" },
+  { name: "browser-core", role: "浏览器内核架构师", focus: "MV3 与 CDP 稳定性" },
+];
+
+test("loadProjectAdvisors only returns explicit project members", () => {
   const dir = mkdtempSync(join(tmpdir(), "plan-advisors-"));
   const fallback = loadProjectAdvisors(dir);
-  assert.equal(fallback.source, "default");
-  assert.equal(fallback.advisors.length, DEFAULT_ADVISORS.length);
-  assert.equal(fallback.warning, undefined);
+  assert.deepEqual(fallback.advisors, []);
+  assert.match(fallback.warning, /advisors.json/);
 
   const cfgDir = join(dir, ".pi-plan");
   mkdirSync(cfgDir, { recursive: true });
@@ -50,7 +52,6 @@ test("loadProjectAdvisors loads .pi-plan/advisors.json, normalizes names, and fa
     }),
   );
   const loaded = loadProjectAdvisors(dir);
-  assert.equal(loaded.source, "project");
   assert.equal(loaded.warning, undefined);
   assert.equal(loaded.advisors.length, 2);
   assert.equal(loaded.advisors[0].name, "agent-dx");
@@ -59,10 +60,10 @@ test("loadProjectAdvisors loads .pi-plan/advisors.json, normalizes names, and fa
   // reserved name "reviewer" is sanitized to advisor-2
   assert.equal(loaded.advisors[1].name, "advisor-2");
 
-  // Malformed JSON falls back to default with warning
+  // A damaged project file cannot authorize a substitute team.
   writeFileSync(join(cfgDir, "advisors.json"), "{ invalid json");
   const broken = loadProjectAdvisors(dir);
-  assert.equal(broken.source, "default");
+  assert.deepEqual(broken.advisors, []);
   assert.match(broken.warning ?? "", /解析/);
 
   // normalizeAdvisors caps at 5 and deduplicates names
@@ -80,14 +81,15 @@ test("loadProjectAdvisors loads .pi-plan/advisors.json, normalizes names, and fa
 
 test("advisory brief and dispatch prompts enforce evidence-first, read-only, and set_goal convergence", () => {
   const p = create("探索 vortex 下一阶段高 ROI 迭代方向", "/tmp/vortex", "local");
-  const advisor = DEFAULT_ADVISORS[0];
+  const advisor = sample[0];
   const brief = buildAdvisorBrief(p, advisor, "评估核心链路与体验短板");
   assert.match(brief, /纯只读顾问/);
   assert.match(brief, /无证据不提案/);
-  assert.match(brief, /最多提出 2–3 个/);
+  assert.match(brief, /反证和未知/);
+  assert.doesNotMatch(brief, /最多提出|Top 3/);
   assert.match(brief, /评估核心链路与体验短板/);
 
-  const dispatch = buildAdvisoryDispatchPrompt(p, [DEFAULT_ADVISORS[0], DEFAULT_ADVISORS[1]], "全局体检", {
+  const dispatch = buildAdvisoryDispatchPrompt(p, sample, "全局体检", {
     model: "gpt-6.2-sol",
     thinking: "medium",
   });
@@ -98,7 +100,13 @@ test("advisory brief and dispatch prompts enforce evidence-first, read-only, and
   assert.match(dispatch, /plan_document\(kind: "research"/);
   assert.match(dispatch, /plan_record\(action: "set_goal"/);
 
-  const single = buildSingleSessionAdvisoryPrompt(p, [DEFAULT_ADVISORS[0]], "全局体检");
+  assert.match(dispatch, /finish_advisory/);
+  assert.doesNotMatch(dispatch, /Top 3/);
+  const single = buildSingleSessionAdvisoryPrompt(p, [{ ...advisor, inputs: ["src/"], exclude: ["界面"], deliverable: "redteam" }], "全局体检");
+  assert.match(single, /src\//);
+  assert.match(single, /界面/);
+  assert.match(single, /止损线/);
+  assert.doesNotMatch(single, /finish_advisory/);
   assert.match(single, /单会话|当前只读会话/);
   assert.match(single, /set_goal/);
 
@@ -108,7 +116,7 @@ test("advisory brief and dispatch prompts enforce evidence-first, read-only, and
   assert.match(policyText, /set_goal/);
 });
 
-async function setupSession(t, { withWarp }) {
+async function setupSession(t, { withWarp, withUI = true }) {
   const tmp = mkdtempSync(join(tmpdir(), "plan-advisory-sess-"));
   const agentDir = join(tmp, "agent");
   const cwd = join(tmp, "project");
@@ -148,8 +156,8 @@ async function setupSession(t, { withWarp }) {
   const answers = [];
   const notes = [];
   await session.bindExtensions({
-    mode: "tui",
-    uiContext: {
+    mode: withUI ? "tui" : "print",
+    uiContext: withUI ? {
       setWidget() {},
       setStatus() {},
       notify(m) { notes.push(m); },
@@ -182,7 +190,7 @@ async function setupSession(t, { withWarp }) {
         return answers.shift();
       },
       async confirm() { return false; },
-    },
+    } : undefined,
   });
 
   const toolResults = [];
@@ -234,10 +242,76 @@ test("request_advisory falls back to single-session advisory without pi-warp and
   await f.session.waitForIdle();
 
   assert.equal(f.toolResults[0].isError, false);
-  assert.match(f.toolResults[0].result.content[0].text, /前沿探索、动态调研团与专家团立项/);
+  assert.match(f.toolResults[0].result.content[0].text, /动态研究：从问题到决定/);
   assert.equal(f.toolResults[1].isError, false);
   assert.match(f.toolResults[1].result.content[0].text, /未加载 pi-warp/);
-  assert.match(f.toolResults[1].result.content[0].text, /架构与稳定性专家/);
+  assert.match(f.toolResults[1].result.content[0].text, /简单事实自行查证/);
+  assert.doesNotMatch(f.toolResults[1].result.content[0].text, /架构与稳定性专家/);
+});
+
+async function record(f, args) {
+  const id = `call-${f.toolResults.length}`;
+  mockTurns(f.session, [{ content: [{ type: "toolCall", id, name: "plan_record", arguments: args }] }]);
+  await f.session.prompt(id);
+  await f.session.waitForIdle();
+  return f.toolResults.at(-1);
+}
+
+function policy(f) {
+  const snapshot = {};
+  f.eventBus.emit("pi-plan:warp-policy", snapshot);
+  return snapshot;
+}
+
+test("finish_advisory waits for matching terminal events, retries failed cleanup and preserves the plan", async t => {
+  const f = await setupSession(t, { withWarp: true });
+  const p = create("只验证假设", f.cwd, "local");
+  p.decisions = ["不立项"];
+  save(p);
+  await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
+  const finish = { action: "finish_advisory" };
+  const request = { action: "request_advisory", scope: "对照用例与失败轨迹", tools: ["mcp__vortex"] };
+  const before = f.panels.length;
+  assert.match((await record(f, request)).result.content[0].text, /尚未授权/);
+  assert.equal(f.panels.length, before);
+  assert.equal(policy(f).grant, undefined);
+  f.answers.push("允许并发专家会诊（Warp 只读成员）");
+  const team = { ...request, advisors: [...sample, { name: "unused", role: "成本", focus: "比较成本" }] };
+  assert.equal((await record(f, team)).isError, false);
+  const baseline = load(p.id);
+  const closed = [];
+  f.eventBus.on("pi-plan:close-advisory", e => closed.push(e.names));
+  const first = { name: "agent-dx", taskId: "current", mode: "shared" };
+  const second = { name: "browser-core", taskId: "other", mode: "shared" };
+  for (const entry of [first, second]) f.eventBus.emit("pi-warp:dispatched", entry);
+  f.eventBus.emit("pi-warp:aborted", { ...first, reason: "manual" });
+  f.eventBus.emit("pi-warp:reported", { ...first, taskId: "old", status: "已回报", text: "过时结论" });
+  f.eventBus.emit("pi-warp:aborted", { ...second, reason: "closed" });
+  assert.match((await record(f, finish)).result.content[0].text, /仍有未回报成员：agent-dx/);
+  assert.match((await record(f, team)).result.content[0].text, /已有会诊授权/);
+  assert.equal(policy(f).grant.members.get(first.name).extracted, undefined);
+  f.eventBus.emit("pi-warp:reported", { ...first, status: "失败", text: "Watchdog" });
+  const path = join(dir(p.id), "advisory-ledger.json");
+  unlinkSync(path);
+  mkdirSync(path);
+  assert.match((await record(f, finish)).result.content[0].text, /清理失败/);
+  assert.deepEqual(closed, []);
+  assert.ok(policy(f).grant);
+  rmdirSync(path);
+  assert.match((await record(f, finish)).result.content[0].text, /unused：未派发/);
+  assert.deepEqual(closed, [[first.name, second.name]]);
+  assert.equal(policy(f).grant, undefined);
+  assert.equal(policy(f).allowedTools, undefined);
+  assert.deepEqual(load(p.id), baseline);
+  assert.match((await record(f, finish)).result.content[0].text, /无活动会诊/);
+  f.answers.push("允许单人只读研究（Warp）");
+  assert.equal((await record(f, { ...request, advisors: [sample[0]] })).isError, false);
+  assert.equal(policy(f).barrier, undefined);
+  f.eventBus.emit("pi-warp:dispatched", first);
+  f.eventBus.emit("pi-warp:reported", { ...first, status: "已回报", text: "无需调整" });
+  assert.equal((await record(f, finish)).isError, false);
+  await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
+  assert.equal(policy(f).grant, undefined);
 });
 
 test("request_advisory with pi-warp gates agent_spawn strictly to approved read-only advisors and set_goal locks direction & revokes grant", async (t) => {
@@ -267,7 +341,7 @@ test("request_advisory with pi-warp gates agent_spawn strictly to approved read-
   mockTurns(f.session, [
     {
       content: [
-        { type: "toolCall", id: "adv1", name: "plan_record", arguments: { action: "request_advisory", scope: "评估 vortex 最大短板" } },
+        { type: "toolCall", id: "adv1", name: "plan_record", arguments: { action: "request_advisory", scope: "评估 vortex 最大短板", advisors: sample } },
         { type: "toolCall", id: "sp_base", name: "agent_spawn", arguments: { name: "agent-dx", task: "audit", base: "HEAD", headless: true } },
         { type: "toolCall", id: "sp_bad", name: "agent_spawn", arguments: { name: "unapproved-bot", task: "audit", headless: true } },
         { type: "toolCall", id: "w1", name: "write", arguments: { path: "hack.txt", content: "nope" } },
@@ -310,6 +384,52 @@ test("request_advisory with pi-warp gates agent_spawn strictly to approved read-
   assert.match(f.toolResults[5].result.content[0].text, /规划只读/);
 });
 
+test("dynamic commands bypass broken configuration; project choices are explicit and cancellable", async t => {
+  const f = await setupSession(t, { withWarp: true });
+  const p = create("核对任务结果", f.cwd, "local");
+  save(p);
+  await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
+  const file = join(f.cwd, ".pi-plan", "advisors.json");
+  mkdirSync(join(f.cwd, ".pi-plan"), { recursive: true });
+  writeFileSync(file, "{bad");
+  const before = f.panels.length;
+  async function command(text) {
+    mockTurns(f.session, []);
+    await f.session.prompt(text);
+    await new Promise(r => setImmediate(r));
+    await f.session.waitForIdle();
+  }
+  await command("/plan consult 主题 --project");
+  assert.match(JSON.stringify(f.session.messages), /动态研判：主题 --project/);
+  assert.equal(f.panels.length, before);
+  await command("/plan scout --project");
+  assert.match(f.notes.at(-1), /去掉 --project/);
+  writeFileSync(file, JSON.stringify({ advisors: sample, researchers: [sample[1]] }));
+  await command("/plan consult");
+  assert.match(JSON.stringify(f.session.messages), /动态研判：核对任务结果/);
+  assert.equal(f.panels.length, before);
+  f.answers.push("指定 1 位项目专家", "• Agent DX 顾问 (agent-dx) — MCP 工具易用性与错误自愈");
+  await command("/plan consult --project");
+  assert.match(f.panels.at(-1), /1 位.*默认模型/);
+  assert.doesNotMatch(f.panels.at(-1), /browser-core/);
+  assert.equal(policy(f).grant, undefined);
+  f.answers.push("改为当前会话只读研究");
+  await command("/plan scout --project");
+  assert.match(f.panels.at(-1), /browser-core/);
+  assert.match(JSON.stringify(f.session.messages), /不算独立验证/);
+  assert.equal(policy(f).grant, undefined);
+});
+
+test("explicit advisory without UI stays in the current session", async t => {
+  const f = await setupSession(t, { withWarp: true, withUI: false });
+  const p = create("无需交互", f.cwd, "local");
+  save(p);
+  await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
+  const res = await record(f, { action: "request_advisory", advisors: sample, scope: "无交互" });
+  assert.match(res.result.content[0].text, /无交互界面/);
+  assert.equal(policy(f).grant, undefined);
+});
+
 test("/plan consult command triggers project advisor panel via Warp", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   mkdirSync(join(f.cwd, ".pi-plan"), { recursive: true });
@@ -334,8 +454,8 @@ test("/plan consult command triggers project advisor panel via Warp", async (t) 
     },
     { content: [{ type: "text", text: "consult dispatched" }] },
   ]);
-  f.answers.push("并发专家会诊（Warp 只读成员，1 位 · 项目配置 · 跟随当前模型）");
-  await f.session.prompt("/plan consult 排查工具面痛点");
+  f.answers.push("允许单人只读研究（Warp）");
+  await f.session.prompt("/plan consult --project 排查工具面痛点");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
 
@@ -349,14 +469,12 @@ test("/plan consult command triggers project advisor panel via Warp", async (t) 
 test("loadProjectAdvisors supports research mode, researchers config, and dynamic composition prompts", () => {
   const dir = mkdtempSync(join(tmpdir(), "plan-researchers-"));
   const fallback = loadProjectAdvisors(dir, "research");
-  assert.equal(fallback.source, "default");
-  assert.equal(fallback.mode, "research");
-  assert.equal(fallback.advisors.length, DEFAULT_RESEARCH_TEAM.length);
-  assert.equal(fallback.warning, undefined);
+  assert.deepEqual(fallback.advisors, []);
+  assert.match(fallback.warning, /advisors.json/);
 
   const cfgDir = join(dir, ".pi-plan");
   mkdirSync(cfgDir, { recursive: true });
-  // Only advisors configured -> research mode falls back silently without warning
+  // The wrong group must not be substituted.
   writeFileSync(
     join(cfgDir, "advisors.json"),
     JSON.stringify({
@@ -364,8 +482,8 @@ test("loadProjectAdvisors supports research mode, researchers config, and dynami
     }),
   );
   const silentFallback = loadProjectAdvisors(dir, "research");
-  assert.equal(silentFallback.source, "default");
-  assert.equal(silentFallback.warning, undefined);
+  assert.deepEqual(silentFallback.advisors, []);
+  assert.match(silentFallback.warning, /researchers/);
 
   // Both advisors and researchers configured
   writeFileSync(
@@ -378,7 +496,6 @@ test("loadProjectAdvisors supports research mode, researchers config, and dynami
     }),
   );
   const loadedResearch = loadProjectAdvisors(dir, "research");
-  assert.equal(loadedResearch.source, "project");
   assert.equal(loadedResearch.advisors.length, 1);
   assert.equal(loadedResearch.advisors[0].name, "paper-scout");
 
@@ -394,14 +511,16 @@ test("loadProjectAdvisors supports research mode, researchers config, and dynami
   assert.match(dispatch, /frontier-rd/);
 
   const dynamic = buildDynamicCompositionPrompt(p, "Agent Memory 选型", "research", ["mcp__vortex"]);
-  assert.match(dynamic, /动态组建前沿技术调研团/);
+  assert.match(dynamic, /动态研判/);
+  assert.match(dynamic, /单个问题可委托一人/);
+  assert.doesNotMatch(dynamic, /3–5|至少一位/);
   assert.match(dynamic, /mcp__vortex/);
   assert.match(dynamic, /mode: "research"/);
-  assert.match(dynamic, /无需调用 `plan_document` 读取/);
+  assert.doesNotMatch(dynamic, /读取已有文档/);
 
   const withDoc = { ...p, documents: { research: "/tmp/research.md" } };
   const dynamicWithDoc = buildDynamicCompositionPrompt(withDoc, "Agent Memory 立项", "advisory");
-  assert.match(dynamicWithDoc, /读取已有文档（research（\/tmp\/research\.md））/);
+  assert.match(dynamicWithDoc, /读取已有文档：\/tmp\/research\.md/);
 });
 
 test("request_advisory research mode gates external tools, agent_send, warp-policy allowedTools, charter set_goal, and frontier-rd template", async (t) => {
@@ -511,13 +630,13 @@ test("/plan scout command supports dynamic research team composition", async (t)
   await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
 
   mockTurns(f.session, [{ content: [{ type: "text", text: "ready to design dynamic squad" }] }]);
-  f.answers.push("动态定制调研团（按主题现场设计角色，推荐）");
+  const before = f.panels.length;
   await f.session.prompt("/plan scout 调研最新上下文压缩方案");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
 
-  assert.match(f.panels.at(-1) ?? "", /前沿技术调研团/);
-  assert.match(f.panels.at(-1) ?? "", /调研最新上下文压缩方案/);
+  assert.equal(f.panels.length, before);
+  assert.match(JSON.stringify(f.session.messages), /动态研判：调研最新上下文压缩方案/);
 });
 
 test("accept persists frontier verdict and verdictNote on charter and displays in acceptance panel", async (t) => {
@@ -883,7 +1002,6 @@ test("buildAdvisorBrief includes budget discipline, ledger extracts H3 & fallbac
   // /plan scout <topic> auto-creates and focuses a plan when no plan is active
   const f = await setupSession(t, { withWarp: true });
   mockTurns(f.session, [{ content: [{ type: "text", text: "ready to scout" }] }]);
-  f.answers.push("动态定制调研团（按主题现场设计角色，推荐）");
   await f.session.prompt("/plan scout 调研浏览器自动化前沿方案");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();

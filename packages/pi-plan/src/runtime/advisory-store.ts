@@ -64,11 +64,12 @@ export function loadAdvisoryState(planId: string, cwd: string): AdvisoryGrant | 
   }
 }
 
-export function clearAdvisoryState(planId: string): void {
+export function clearAdvisoryState(planId: string, strict = false): void {
   try {
-    const file = advisoryFilePath(planId);
-    if (existsSync(file)) unlinkSync(file);
-  } catch {
-    /* ignore */
+    unlinkSync(advisoryFilePath(planId));
+  } catch (err) {
+    if (strict && (err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new Error(`会诊授权清理失败，请修复后重试 finish_advisory：${String(err)}`);
+    }
   }
 }

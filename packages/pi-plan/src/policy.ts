@@ -237,7 +237,7 @@ export function instructions(p: Plan, executing: boolean) {
   if (canSimplify(p) && !p.charter) {
     return [
       ...header,
-      '先明确目标、必要现状和验证方法，再按影响和不确定性选择最少的动作，不按行数分级，不要求用户选档。显式要求的文档优先。仅调研时给结论即可；前沿探索或专家评议先读 plan_guide(discovery)，按需 request_advisory，目标确认后 set_goal。',
+      '先明确目标、必要现状和验证方法，再按影响和不确定性选择最少的动作，不按行数分级，不要求用户选档。显式要求的文档优先。仅调研时给结论即可；探索或专家评议先读 plan_guide(discovery)，先查事实，仅独立取证有增量时用 request_advisory 显式申请成员。会诊后用 finish_advisory 保留目标，用户拍板新目标才用 set_goal。',
       '单一局部结果直接 plan_record(action:"propose",lightweight:true,scope:改动范围与影响,validation:验证方法)；多个明确检查点用 milestones 清单替代 validation。无需正文，确认后才能实施。',
       p.depth === 'auto' ? '路径明确但需交接步骤：读 plan_guide(plan)，用 plan_document(kind:"plan",standalone:true,taskName,content) 写独立计划，再 propose。' : '轻量模式若需正式计划请调整深度。',
       '关键设计分歧、权限语义或契约变化先用 plan_guide 调研 research、选 design 模板，先问清取舍再写 design 并 request_design；确认后才写 plan。L3 不走无正文简案。新事实改变判断时重新选择。',
@@ -253,7 +253,7 @@ export function instructions(p: Plan, executing: boolean) {
       ...header,
       `作为需求与技术方案负责人，先判断用户要的结果和本轮终点。能查的先查，只问影响结果的取舍。已定事项无新冲突不重开。${depthGuidance(p.depth, "design")}`,
       ...(pocVerticalSliceRule ? [pocVerticalSliceRule] : []),
-      "若用户希望收集前沿技术、探索下一轮方向或引入多视角评议，先调用 plan_guide(topics:[\"discovery\"])：前沿收集调用 plan_record(action:\"request_advisory\", mode:\"research\", scope:..., advisors?:[...], tools?:[...]) 动态组建调研团（获批后外部只读工具将透传给共享只读成员）并将带一手来源的雷达报告存入 research；立项评议调用 plan_record(action:\"request_advisory\", mode:\"advisory\", scope:..., advisors?:[...]) 动态组建专家团（支持用 agent_send 对已批准成员做多轮交叉质询）；经 plan_record ask 请用户拍板唯一主目标后，调用 plan_record(action:\"set_goal\", goal:..., adoptionMode?:..., sources?:[...], successCriteria?:[...], killCriteria?:[...]) 锁定本轮目标与立项指标再进入 design（前沿预研选用 frontier-rd 模板）。",
+      "开放探索或独立核查先读 plan_guide(topics:[\"discovery\"])。简单事实自行查证，仅有独立增量才按问题生成单人或互补任务，用 request_advisory 显式传 advisors、按需传 tools；前沿调研用 mode=research。会诊后 finish_advisory 保留目标，换团重新确认；仅用户拍板新目标才 set_goal。",
       askRules,
       commonPersistence,
       "复杂研发（含权限、升级、重构、业务规则变更）默认先调研、澄清，单独保存 design 后等待确认。每阶段开始前用 plan_guide 读取所需主题（调研 research、技术方案 design），不提前加载实施计划指南；已有 design 局部修订时无需重复调用 plan_guide。调研后、决定目标架构前，按主目标自行选模板，以 topics:[\"design\"] 和 template 一次读取指南和正文框架（简化架构并补功能选 refactoring；统一多个已有入口、写入归属与下游反馈选 integration；若只取到选型说明，选好后再取框架，无需用户选模板）。",

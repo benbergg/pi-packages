@@ -34,8 +34,8 @@ pi -e /Users/lg/workspace/pi-packages/packages/pi-plan
 | `/plan show` | 查看目标、已定事项、疑问、验证结果、子规划进度和文档 |
 | `/plan split [子块目标]` | 将大任务拆分为多个独立子规划（或直接派生单块），自动在新会话启动子规划并继承父规划决策与参考文档；在子规划中可切回父规划 |
 | `/plan depth` | 自动、轻量、标准或深度 |
-| `/plan scout [主题]` | 发起前沿技术只读调研团（支持按主题动态定制调研角色、读取 `.pi-plan/advisors.json` 的 `researchers` 或内置调研团；加载 `pi-warp` 时可透传批准的外部只读工具） |
-| `/plan consult [范围]` | 发起动态专家团会诊与立项评议（支持按议题动态定制专家阵容、读取 `.pi-plan/advisors.json` 或默认专家团，获批后支持 `agent_send` 多轮交叉质询） |
+| `/plan scout [--project] [主题]` | 核实前沿一手来源和项目适配。仅 `--project` 使用项目 `researchers` |
+| `/plan consult [--project] [范围]` | 按问题动态研判。仅 `--project` 使用项目 `advisors`，可单选 |
 | `/plan review` | 待审核阶段可发起网页人工审核（浏览器阅读并提交通过/不通过），也可当前会话自审、独立文档评审或深度源码评审（加载 `pi-warp` 时启用只读成员） |
 | `/plan approve` | 技术方案待确认：也可直接回复“确认方案”，继续编写实施计划；实施计划待确认：审核通过后直接进入执行 |
 | `/plan execute` | 按当前提案授权执行；有未决问题、缺少提案或范围时不会启动 |
@@ -56,7 +56,9 @@ pi -e /Users/lg/workspace/pi-packages/packages/pi-plan
 
 确认技术方案直接进入实施计划编写。`plan_record propose` 提交全部里程碑，正式计划必须提供 `scope` 描述批准后的完整执行范围、写入和验证边界、费用、外发及不可逆影响（默认覆盖整份已批准计划，除非明确约定分阶段停止）。
 
-**前沿技术收集、动态专家团立项与全链路闭环**：当需要收集前沿技术或探索下一轮高 ROI 方向时，可通过 `/plan scout [主题]`、`/plan consult [范围]` 或由 Agent 调用 `plan_guide(topics:["discovery"])` 与 `plan_record(action:"request_advisory", mode:"research"|"advisory", scope:..., advisors?:[...], tools?:[...])` 动态组建最多 5 位共享目录纯只读调研团/专家团（禁止传 `base` 建工作树、禁止写文件与运行 Shell；获批的外部只读工具如联网/浏览器/文档 MCP 会通过 `pi-warp` 透传给调研成员，且主控可用 `agent_send` 对已批准成员发起多轮追问或交叉质询；未加载 `pi-warp` 时自动降级为单会话多视角取证）。项目可在仓库根目录通过 `.pi-plan/advisors.json` 分别配置 `advisors`（专家团）与 `researchers`（调研团）。主控核实去重后将《前沿技术情报与候选雷达》或《候选迭代议题》写入 `research`，经 `plan_record ask` 请用户拍板唯一主目标后，用 `plan_record(action:"set_goal", goal:..., adoptionMode?:..., sources?:[...], successCriteria?:[...], killCriteria?:[...])` 锁定本轮目标与立项指标/止损线并自动收回派工权限，进入 `design`（前沿预研可选 `frontier-rd` 模板）→ `plan` → `execute` → `accept`（支持记录 `verdict`: 采纳推广 / 继续迭代 / 暂缓观察 / 终止止损）闭环。
+**动态研究**：主控按 `plan_guide(topics:["discovery"])` 先查事实，需要独立取证时才申请单人或多人研究。旧调用 `request_advisory` 省略 `advisors` 现在只返回指引；要派工请显式传 `scope` 和 1–5 位成员，或通过命令首参数 `--project` 使用 `.pi-plan/advisors.json`。项目名单无效时不会回退预设。
+
+批准后由 `pi-warp` 共享只读派工，禁止写入、Shell 和工作树，额外只读工具用 `tools` 声明。无 Warp 或无界面时由当前会话研究。成员回报后，`agent_send` 只向存活成员澄清原任务。用 `plan_record(action:"finish_advisory")` 撤权并保留原目标；换阵容重新确认。仅用户拍板新目标后才用 `set_goal` 锁定并撤权。
 
 **网页人工审核闭环**：技术方案待确认与实施计划待确认的审核面板（含 `F6` 和 `/plan review`）均提供「在网页中查看并审核」。选择后会在本机启动一次性临时网页审核服务（`127.0.0.1` 随机端口 + 随机令牌）并在浏览器打开：页面渲染完整 Markdown 正文、目录、历史审核记录、范围与里程碑，支持点击任意章节标题快速插入批注，底部直接提交「审核通过」或「审核不通过（必填原因）」，结论自动回传至 Pi 并关闭临时服务。审核不通过会持久化轮次与原因到 `plan.json`，并将状态强制退回修订阶段（技术方案退回`规划中`、实施计划退回`实施计划编写中`并清空执行范围），必须修改文档并重新提交审核通过后才能进入下一阶段。正式评审面板也继续支持终端内直接确认、提出修改意见、独立评审或稍后评审。调研阶段确需只读调用外部工具（如 MCP）时，可通过 `plan_record request_research` 申请会话级临时只读放行，确认技术方案后自动收回。
 

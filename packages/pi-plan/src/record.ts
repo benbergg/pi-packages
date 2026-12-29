@@ -47,7 +47,7 @@ const chunkInputSchema = Type.Object(
 
 export const recordSchema = Type.Object(
   {
-    action: Type.Enum(["checkpoint", "ask", "propose", "request_research", "request_advisory", "set_goal", "split", "request_design", "request_execution", "verify", "accept", "replan"]),
+    action: Type.Enum(["checkpoint", "ask", "propose", "request_research", "request_advisory", "finish_advisory", "set_goal", "split", "request_design", "request_execution", "verify", "accept", "replan"]),
     collaboration: Type.Optional(Type.Boolean({ description: "propose 或 request_execution 需要 Warp 成员时设为 true，随范围展示协作和费用" })),
     scope: Type.Optional(Type.String({ pattern: "\\S", description: "request_design 填方案要点；request_research 填只读调研范围；request_advisory 填专家会诊/前沿调研聚焦范围；propose（正式计划必填）和 request_execution 只写批准后允许的实施对象、写入与验证范围、费用、外发及不可逆影响" })),
     grantSpec: Type.Optional(capabilityGrantSchema),
@@ -63,7 +63,7 @@ export const recordSchema = Type.Object(
     killCriteria: Type.Optional(Type.Array(text, { minItems: 1, description: "仅 set_goal 可选：止损线/放弃条件（触发即停止投入或降级）" })),
     verdict: Type.Optional(Type.Enum(adoptionVerdicts, { description: "仅 accept 可选：前沿/预研任务验收后的最终采纳结论（adopt 采纳推广 / iterate 继续迭代 / defer 暂缓观察 / drop 终止止损）" })),
     verdictNote: Type.Optional(Type.String({ pattern: "\\S", description: "仅 accept 可选：采纳结论的简短说明（附关键实测指标或止损理由）" })),
-    advisors: Type.Optional(Type.Array(advisorInputSchema, { minItems: 1, maxItems: 5, description: "仅 request_advisory 可选：动态定制本次会诊/调研的 1-5 位只读成员（省略时自动读取项目 .pi-plan/advisors.json 或使用内置默认团）" })),
+    advisors: Type.Optional(Type.Array(advisorInputSchema, { minItems: 1, maxItems: 5, description: "仅 request_advisory 可选：动态定制本次会诊/调研的 1-5 位只读成员（省略时只返回研究指引，不读取名单或授予权限）" })),
     replaceScope: Type.Optional(Type.Boolean({ description: "仅 request_execution：原计划不变，撤销当前执行与协作授权后重新确认范围，取消也不恢复旧权限" })),
     target: Type.Optional(Type.Enum(["patch", "plan", "design"], { description: "仅 replan：patch（局部微调：不改架构/契约/表结构或外发边界，免双审批与自动评审，可配合 patchMilestone 追加精准验收项）；plan（默认，仅修订实施计划，不重审技术方案）；design（架构/契约/核心规则重设计，退回技术方案修订）" })),
     patchMilestone: Type.Optional(text),

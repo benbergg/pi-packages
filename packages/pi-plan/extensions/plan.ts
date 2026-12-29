@@ -280,6 +280,60 @@ export default function planExtension(pi: ExtensionAPI) {
     }
     return out;
   }
+  function closeAdvisory(planId: string, strict: boolean) {
+    const names = [...(advisoryGrant?.members ?? [])].filter(([, m]) => m.taskId).map(([name]) => name);
+    clearAdvisoryState(planId, strict);
+    advisoryGrant = undefined;
+    if (names.length) {
+      const event: CloseAdvisoryEvent = { protocolVersion: PROTOCOL_VERSION, names };
+      pi.events.emit(PI_EVENTS.CLOSE_ADVISORY, event);
+    }
+  }
+
+  function requireNewAdvisory() {
+    if (advisoryGrant) throw new Error("已有会诊授权，请先等待在途成员回报并用 finish_advisory 收尾，再申请新阵容。");
+  }
+
+  async function confirmAdvisory(
+    ctx: ExtensionContext, p: Plan, advisors: AdvisorSpec[], scope: string,
+    mode: AdvisoryMode, source: "项目配置" | "动态定制", tools: string[] = [],
+  ): Promise<string | undefined> {
+    requireNewAdvisory();
+    const single = () => buildSingleSessionAdvisoryPrompt(p, advisors, scope, mode);
+    const research = mode === "research";
+    const action = research ? "scout" : "advisory";
+    if (!hasWarp() || !ctx.hasUI) {
+      logEvent(ctx, p, "interaction", action, "fallback_single");
+      return `${!hasWarp() ? "当前未加载 pi-warp" : "当前无交互界面"}，未授权派工。\n${single()}`;
+    }
+    const approve = advisors.length === 1 ? "允许单人只读研究（Warp）" : research ? "允许并发前沿调研团（Warp 只读成员）" : "允许并发专家会诊（Warp 只读成员）";
+    const local = "改为当前会话只读研究";
+    const pick = "指定 1 位项目专家";
+    const labels = advisors.map(a => {
+      const overrides = [a.provider, a.model, a.thinking].filter(Boolean).join(" / ");
+      return `• ${a.role} (${a.name}) — ${a.focus}${overrides ? ` · 覆盖：${overrides}` : ""}`;
+    });
+    const title = [
+      `${research ? "前沿调研" : "专家会诊"} · ${label(p)}`, `工作目录：${ctx.cwd}`, `研究范围：${scope}`,
+      `${source} · ${advisors.length} 位 · 默认模型：${formatReviewModelConfig(reviewModelConfig())}`,
+      ...labels, ...(tools.length ? [`透传外部只读工具：${tools.join("、")}`] : []),
+      "共享目录只读，禁止写文件、建工作树或运行 Shell。仅追问已批准成员，派工会产生额外模型调用费用。",
+    ].join("\n");
+    const canPick = source === "项目配置" && !research && advisors.length > 1;
+    const choice = await choose(ctx, title, [approve, ...(canPick ? [pick] : []), local], "permission");
+    if (current !== p) throw new Error("规划已变化，请重新核对");
+    if (canPick && choice === pick) {
+      const picked = await choose(ctx, "选择参与会诊的只读专家", labels);
+      if (!picked) return;
+      return confirmAdvisory(ctx, p, [advisors[labels.indexOf(picked)]], scope, mode, source, tools);
+    }
+    logEvent(ctx, p, "interaction", action, choice === approve ? "approve" : choice === local ? "single_session" : "cancel");
+    if (choice === local) return single();
+    if (choice !== approve) return;
+    requireNewAdvisory();
+    return grantAdvisory(ctx, p, advisors, scope, mode, tools);
+  }
+
   function grantAdvisory(
     ctx: ExtensionContext,
     p: Plan,
@@ -1098,8 +1152,8 @@ export default function planExtension(pi: ExtensionAPI) {
     }
     if (!advisoryGrant) return;
     const state = d.name ? advisoryGrant.members.get(d.name) : undefined;
-    if (state) {
-      state.status = d.status === "已中止" || d.status === "失败" ? "aborted" : "reported";
+    if (state?.status === "dispatched" && state.taskId === d.taskId) {
+      state.status = ok ? "reported" : "aborted";
       if (d.text && d.name) state.extracted = extractReportLedger(d.name, d.text);
       if (current) saveAdvisoryState(current.id, advisoryGrant);
     }
@@ -1108,7 +1162,7 @@ export default function planExtension(pi: ExtensionAPI) {
     if (!advisoryGrant) return;
     const d = data as Partial<WarpAbortedEvent>;
     const state = d.name ? advisoryGrant.members.get(d.name) : undefined;
-    if (state && state.status === "dispatched") {
+    if (state?.status === "dispatched" && state.taskId === d.taskId && d.reason !== "manual") {
       state.status = "aborted";
       if (current) saveAdvisoryState(current.id, advisoryGrant);
     }
@@ -1126,7 +1180,7 @@ export default function planExtension(pi: ExtensionAPI) {
     const planTool = tools.includes(e.toolName);
     if (planTool || (current && ["wiki_task_write", "wiki_task_close_preview", "wiki_task_close_apply"].includes(e.toolName))) {
       const op = e.input.action;
-      const allowed = ["checkpoint", "ask", "request_research", "request_advisory", "set_goal", "split", "request_design", "request_execution", "propose", "verify", "accept", "replan", "pick", "preview", "check"];
+      const allowed = ["checkpoint", "ask", "request_research", "request_advisory", "finish_advisory", "set_goal", "split", "request_design", "request_execution", "propose", "verify", "accept", "replan", "pick", "preview", "check"];
       const action = typeof op === "string" && allowed.includes(op) ? `${e.toolName}.${op}` : e.toolName;
       const text = e.content[0]?.type === "text" ? e.content[0].text : "";
       logEvent(ctx, current, planTool ? "tool" : "wiki", action, e.isError ? "error" : "ok", e.isError ? category(text) : undefined);
@@ -1312,7 +1366,7 @@ export default function planExtension(pi: ExtensionAPI) {
     name: "plan_record",
     label: "规划记录",
     description:
-      "checkpoint 保存有效决策、待决项和下一步（支持 supersedeDecisions 将被推翻的旧决策归档）；ask 提出澄清问题或写设计前的多方案架构选型（支持单题 question+options 或 1-4 个独立问题的 prompts，推荐项放首位并简述代价），普通对话用 checkpoint 记录待决项；request_research 在调研阶段申请外部只读工具临时放行（传 scope 与 tools）；request_advisory 申请并发派发动态专家团（mode=advisory）或前沿技术调研团（mode=research）（传 scope，可选 advisors 动态定制阵容、可选 tools 透传外部只读工具，获批后支持 agent_send 多轮追问）；set_goal 在探索/立项拍板后锁定本轮明确目标（传 goal，可选 adoptionMode/sources/successCriteria/killCriteria 记录立项指标与止损线，原始探索保留在 originalGoal）；split 将大任务拆分为多个可独立规划的子块（传 chunks:[{title,goal}]，可选 chunkIndex 指定立即在新会话派生并启动第 N 块，或仅传 goal 单块派生）；request_design 展示 scope 中的技术方案要点并请求确认，通过即进入实施计划；propose 简案传 lightweight:true、scope 与 validation 或 milestones 清单，直接请求确认；正式计划必须传 scope 描述批准后的完整执行范围（修订时仅用 affected 标注真正受影响的里程碑、用 dropMilestones 显式废弃或替换旧里程碑），审核通过即直接进入执行；request_execution 用于轻量计划或单独更换执行范围（replaceScope:true）；verify 记录实际验证；accept 预览收敛变更并确认结项（前沿/预研任务可传 verdict 与 verdictNote 记录最终采纳结论）；replan 变更分级修订：target=patch 用于不改架构/契约/外发边界的局部微调（免双审批与自动评审，可传 patchMilestone 与 supersedeDecisions），target=plan（默认）仅修订实施计划，target=design 用于架构/契约重设计并退回技术方案。",
+      "checkpoint 保存有效决策、待决项和下一步（支持 supersedeDecisions 将被推翻的旧决策归档）；ask 提出澄清问题或写设计前的多方案架构选型（支持单题 question+options 或 1-4 个独立问题的 prompts，推荐项放首位并简述代价），普通对话用 checkpoint 记录待决项；request_research 在调研阶段申请外部只读工具临时放行（传 scope 与 tools）；request_advisory 传 scope，省略 advisors 仅获取研判指引，显式传成员申请只读会诊或前沿调研（mode=research，可选 tools）；finish_advisory 待回报后结束会诊授权并保留原目标，换团前先收尾；set_goal 在探索/立项拍板后锁定本轮明确目标（传 goal，可选 adoptionMode/sources/successCriteria/killCriteria 记录立项指标与止损线，原始探索保留在 originalGoal）；split 将大任务拆分为多个可独立规划的子块（传 chunks:[{title,goal}]，可选 chunkIndex 指定立即在新会话派生并启动第 N 块，或仅传 goal 单块派生）；request_design 展示 scope 中的技术方案要点并请求确认，通过即进入实施计划；propose 简案传 lightweight:true、scope 与 validation 或 milestones 清单，直接请求确认；正式计划必须传 scope 描述批准后的完整执行范围（修订时仅用 affected 标注真正受影响的里程碑、用 dropMilestones 显式废弃或替换旧里程碑），审核通过即直接进入执行；request_execution 用于轻量计划或单独更换执行范围（replaceScope:true）；verify 记录实际验证；accept 预览收敛变更并确认结项（前沿/预研任务可传 verdict 与 verdictNote 记录最终采纳结论）；replan 变更分级修订：target=patch 用于不改架构/契约/外发边界的局部微调（免双审批与自动评审，可传 patchMilestone 与 supersedeDecisions），target=plan（默认）仅修订实施计划，target=design 用于架构/契约重设计并退回技术方案。",
     parameters: recordSchema,
     async execute(_, u, _s, _on, ctx) {
       if (u.action === "split") {
@@ -1727,77 +1781,32 @@ export default function planExtension(pi: ExtensionAPI) {
         researchGrant = { cwd: ctx.cwd, tools: new Set(u.tools), scope: u.scope };
         return output(`已授予调研期临时只读访问（${u.tools.join("、")}），仅限当前会话与调研阶段，进入实施计划后自动收回。请严格按以下范围执行只读查证：${u.scope}`);
       }
+      if (u.action === "finish_advisory") {
+        if (member) throw new Error("仅主控可结束会诊");
+        const p = get();
+        if (!advisoryGrant) return output("无活动会诊，无需撤权。");
+        const pending = pendingAdvisoryMembers();
+        if (pending.length) throw new Error(`仍有未回报成员：${pending.join("、")}，等待终态后再收尾。`);
+        const outcomes = [...advisoryGrant.members].map(([name, m]) =>
+          `${name}：${m.status === "approved" ? "未派发" : m.status === "reported" ? "已回报" : "失败、中止或未完成"}`);
+        closeAdvisory(p.id, true);
+        return output(`会诊授权已撤销，已请求关闭本轮派发过的共享成员，原目标不变。${outcomes.join("；")}`);
+      }
       if (u.action === "request_advisory") {
         if (gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
         const p = get();
         if (executing || !writable(p)) throw new Error("仅在只读规划、修订或待验收阶段可发起动态专家团或调研团");
         if (!u.scope) throw new Error("request_advisory 必须提供 scope 说明本次会诊/调研聚焦范围");
-        if (u.tools?.some((t) => researchForbidden.has(t)))
+        const allowedTools = u.tools?.map(t => t.trim()).filter(Boolean);
+        if (allowedTools?.some(t => researchForbidden.has(t)))
           throw new Error("专家团/调研团透传工具仅限外部只读工具，不支持写入、命令或派工工具");
         const mode: AdvisoryMode = u.mode ?? "advisory";
-        const isResearch = mode === "research";
-        const allowedTools = u.tools?.map((t) => t.trim()).filter(Boolean) ?? [];
-        const loaded = u.advisors?.length
-          ? { advisors: normalizeAdvisors(u.advisors as AdvisorSpec[]), source: "custom" as const, mode, warning: undefined }
-          : loadProjectAdvisors(ctx.cwd, mode);
-        if (!loaded.advisors.length) throw new Error(`未提供有效的${isResearch ? "调研成员" : "专家"}配置（每项需包含 role 与 focus）`);
-        if (loaded.warning && ctx.hasUI) ctx.ui.notify(loaded.warning, "warning");
-        if (!hasWarp()) {
-          logEvent(ctx, p, "interaction", isResearch ? "scout" : "advisory", "fallback_single");
-          return output(
-            `当前未加载 pi-warp，已切换为单会话多视角只读${isResearch ? "调研" : "自诊"}：\n\n${buildSingleSessionAdvisoryPrompt(p, loaded.advisors, u.scope, mode)}`,
-          );
-        }
-        const sourceLabel =
-          loaded.source === "custom"
-            ? "动态定制"
-            : loaded.source === "project"
-              ? "项目配置 (.pi-plan/advisors.json)"
-              : isResearch
-                ? "内置默认调研团"
-                : "内置默认专家团";
-        const modelHint = formatReviewModelConfig(reviewModelConfig());
-        const approveOption = isResearch ? "允许并发前沿调研团（Warp 只读成员）" : "允许并发专家会诊（Warp 只读成员）";
-        const singleOption = isResearch ? "改为当前会话多视角调研" : "改为当前会话多视角自诊";
-        const title = [
-          `${isResearch ? "前沿技术只读调研团" : "规划期只读专家会诊"} · ${label(p)}`,
-          `工作目录：${ctx.cwd}`,
-          `${isResearch ? "调研" : "会诊"}范围：${u.scope}`,
-          `${isResearch ? "调研团" : "专家团"}（${loaded.advisors.length} 位 · ${sourceLabel} · 默认模型：${modelHint}）：`,
-          ...loaded.advisors.map((a) => `• ${a.role} (${a.name}) — ${a.focus}`),
-          ...(allowedTools.length ? [`透传外部只读工具：${allowedTools.join("、")}`] : []),
-          "权限与费用：共享目录纯只读（禁止写文件、建工作树或运行 Shell；允许对已批准成员使用 agent_send 多轮追问）；并发拉起成员会产生额外模型调用费用。",
-        ].join("\n");
-        if (!ctx.hasUI) {
-          gateBlockedThisTurn = true;
-          return output(`${title}\n当前无交互界面，未并发拉起成员，已降级为单会话多视角只读${isResearch ? "调研" : "自诊"}：\n\n${buildSingleSessionAdvisoryPrompt(p, loaded.advisors, u.scope, mode)}`);
-        }
-        const choice = await choose(
-          ctx,
-          title,
-          [approveOption, singleOption, "暂不发起"],
-          "permission",
-        );
-        logEvent(
-          ctx,
-          p,
-          "interaction",
-          isResearch ? "scout" : "advisory",
-          choice === approveOption
-            ? "approve"
-            : choice === singleOption
-              ? "single_session"
-              : "cancel",
-        );
-        if (current !== p) throw new Error("规划已变化，请重新核对");
-        if (choice === singleOption) {
-          return output(buildSingleSessionAdvisoryPrompt(p, loaded.advisors, u.scope, mode));
-        }
-        if (choice !== approveOption) {
-          gateBlockedThisTurn = true;
-          return output(`用户暂缓${isResearch ? "前沿调研团" : "专家会诊"}，保持只读，不再追问。`);
-        }
-        return output(grantAdvisory(ctx, p, loaded.advisors, u.scope, mode, allowedTools));
+        if (!u.advisors) return output(buildDynamicCompositionPrompt(p, u.scope, mode, availableExternalTools(), hasWarp() && ctx.hasUI));
+        const advisors = normalizeAdvisors(u.advisors as AdvisorSpec[]);
+        if (!advisors.length || advisors.length !== u.advisors.length) throw new Error("每位成员需包含有效的 role 与 focus");
+        const prompt = await confirmAdvisory(ctx, p, advisors, u.scope, mode, "动态定制", allowedTools);
+        if (!prompt) gateBlockedThisTurn = true;
+        return output(prompt ?? "用户暂缓研究，保持只读，不再追问。");
       }
       if (u.action === "request_design") {
         if (gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
@@ -1974,13 +1983,7 @@ export default function planExtension(pi: ExtensionAPI) {
               .join("、")}`;
           }
         }
-        const namesToClose = [...advisoryGrant.names];
-        advisoryGrant = undefined;
-        clearAdvisoryState(get().id);
-        if (namesToClose.length) {
-          const closeEvt: CloseAdvisoryEvent = { protocolVersion: PROTOCOL_VERSION, names: namesToClose };
-          pi.events.emit(PI_EVENTS.CLOSE_ADVISORY, closeEvt);
-        }
+        closeAdvisory(get().id, false);
       } else if (u.action === "set_goal") {
         advisoryGrant = undefined;
         clearAdvisoryState(get().id);
@@ -2515,8 +2518,8 @@ export default function planExtension(pi: ExtensionAPI) {
   const actions = {
     show: "查看成果",
     split: "拆分子规划（新会话）",
-    scout: "前沿调研团（收集技术）",
-    consult: "专家会诊（立项/评议）",
+    scout: "动态前沿调研（--project 使用项目名单）",
+    consult: "按问题研究（--project 使用项目名单）",
     approve: "确认实施计划并执行",
     execute: "确认并执行",
     review: "评审方案",
@@ -2639,10 +2642,8 @@ export default function planExtension(pi: ExtensionAPI) {
         }
         const approval = /^ap{1,2}rove(?:\s+([\s\S]+))?$/i.exec(cmd);
         if (approval) cmd = "approve";
-        const scoutCmd = /^scout(?:\s+([\s\S]+))?$/i.exec(cmd);
-        if (scoutCmd) cmd = "scout";
-        const consultCmd = /^consult(?:\s+([\s\S]+))?$/i.exec(cmd);
-        if (consultCmd) cmd = "consult";
+        const advisoryCmd = /^(scout|consult)(?:\s+(--project)(?=\s|$))?(?:\s+([\s\S]+))?$/i.exec(cmd);
+        if (advisoryCmd) cmd = advisoryCmd[1].toLowerCase();
         const splitCmd = /^split(?:\s+([\s\S]+))?$/i.exec(cmd);
         if (splitCmd) cmd = "split";
         action = Object.hasOwn(actions, cmd) ? cmd : cmd.startsWith("resume ") ? "resume" : cmd === "list" ? "list" : "new";
@@ -2857,7 +2858,7 @@ export default function planExtension(pi: ExtensionAPI) {
           return;
         }
         if (!current && (cmd === "scout" || cmd === "consult")) {
-          const topic = (cmd === "scout" ? scoutCmd?.[1] : consultCmd?.[1])?.trim();
+          const topic = advisoryCmd?.[3]?.trim();
           if (topic) {
             const createdPlan = await createAndFocusPlan(topic);
             if (!createdPlan) return;
@@ -3001,80 +3002,19 @@ export default function planExtension(pi: ExtensionAPI) {
             if (matched) await matched.run();
             break;
           }
-          case "scout": {
-            if (executing || !writable(p)) throw new Error("仅在只读规划、修订或待验收阶段可发起前沿调研团");
-            const loaded = loadProjectAdvisors(ctx.cwd, "research");
-            if (loaded.warning) ctx.ui.notify(loaded.warning, "warning");
-            const scope = scoutCmd?.[1]?.trim() || `围绕「${label(p)}」收集前沿技术、开源标杆与本仓适配可行性，产出带一手来源的候选雷达`;
-            const sourceLabel = loaded.source === "project" ? "项目配置" : "内置默认";
-            const modelHint = formatReviewModelConfig(reviewModelConfig());
-            const dynamicLabel = "动态定制调研团（按主题现场设计角色，推荐）";
-            const allWarpLabel = `并发调研团（Warp 只读成员，${loaded.advisors.length} 位 · ${sourceLabel} · ${modelHint}）`;
-            const singleLabel = `当前会话多视角调研（${loaded.advisors.length} 个视角，不额外拉起成员）`;
-            const modeOptions = hasWarp() ? [dynamicLabel, allWarpLabel, singleLabel] : [singleLabel];
-            const pickedMode = await choose(
-              ctx,
-              [
-                `前沿技术调研团 · ${label(p)}`,
-                `调研范围：${scope}`,
-                `预设阵容（${sourceLabel}）：`,
-                ...loaded.advisors.map((a) => `• ${a.role} (${a.name}) — ${a.focus}`),
-              ].join("\n"),
-              modeOptions,
-              "permission",
-            );
-            if (!pickedMode) break;
-            if (pickedMode === dynamicLabel) {
-              pi.sendUserMessage(buildDynamicCompositionPrompt(p, scope, "research", availableExternalTools()));
-              break;
-            }
-            if (pickedMode === allWarpLabel) {
-              pi.sendUserMessage(grantAdvisory(ctx, p, loaded.advisors, scope, "research"));
-              break;
-            }
-            pi.sendUserMessage(buildSingleSessionAdvisoryPrompt(p, loaded.advisors, scope, "research"));
-            break;
-          }
+          case "scout":
           case "consult": {
-            if (executing || !writable(p)) throw new Error("仅在只读规划、修订或待验收阶段可发起专家会诊");
-            const loaded = loadProjectAdvisors(ctx.cwd, "advisory");
-            if (loaded.warning) ctx.ui.notify(loaded.warning, "warning");
-            const scope = consultCmd?.[1]?.trim() || `围绕「${label(p)}」从多视角排查高 ROI 迭代方向并产出带源码证据的候选提案`;
-            const sourceLabel = loaded.source === "project" ? "项目配置" : "内置默认";
-            const modelHint = formatReviewModelConfig(reviewModelConfig());
-            const allWarpLabel = `并发专家会诊（Warp 只读成员，${loaded.advisors.length} 位 · ${sourceLabel} · ${modelHint}）`;
-            const dynamicLabel = "动态定制专家团（按当前议题现场设计角色）";
-            const pickWarpLabel = "指定 1 位专家会诊（Warp 只读成员）";
-            const singleLabel = `当前会话多视角自诊（${loaded.advisors.length} 个视角，不额外拉起成员）`;
-            const modeOptions = hasWarp() ? [allWarpLabel, dynamicLabel, pickWarpLabel, singleLabel] : [singleLabel];
-            const pickedMode = await choose(
-              ctx,
-              [
-                `专家会诊 · ${label(p)}`,
-                `会诊范围：${scope}`,
-                ...loaded.advisors.map((a) => `• ${a.role} (${a.name}) — ${a.focus}`),
-              ].join("\n"),
-              modeOptions,
-              "permission",
-            );
-            if (!pickedMode) break;
-            if (pickedMode === allWarpLabel) {
-              pi.sendUserMessage(grantAdvisory(ctx, p, loaded.advisors, scope, "advisory"));
+            if (executing || !writable(p)) throw new Error("仅在只读规划、修订或待验收阶段可研究");
+            const mode = cmd === "scout" ? "research" : "advisory";
+            const scope = advisoryCmd?.[3]?.trim() || p.goal;
+            if (!advisoryCmd?.[2]) {
+              pi.sendUserMessage(buildDynamicCompositionPrompt(p, scope, mode, availableExternalTools(), hasWarp() && ctx.hasUI));
               break;
             }
-            if (pickedMode === dynamicLabel) {
-              pi.sendUserMessage(buildDynamicCompositionPrompt(p, scope, "advisory", availableExternalTools()));
-              break;
-            }
-            if (pickedMode === pickWarpLabel) {
-              const roleLabels = loaded.advisors.map((a) => `${a.role} (${a.name}) — ${a.focus}`);
-              const pickedRole = await choose(ctx, "选择参与会诊的只读专家", roleLabels);
-              if (!pickedRole) break;
-              const chosenAdvisor = loaded.advisors[roleLabels.indexOf(pickedRole)];
-              if (chosenAdvisor) pi.sendUserMessage(grantAdvisory(ctx, p, [chosenAdvisor], scope, "advisory"));
-              break;
-            }
-            pi.sendUserMessage(buildSingleSessionAdvisoryPrompt(p, loaded.advisors, scope, "advisory"));
+            const loaded = loadProjectAdvisors(ctx.cwd, mode);
+            if (loaded.warning) throw new Error(`${loaded.warning}；去掉 --project 可动态研判`);
+            const prompt = await confirmAdvisory(ctx, p, loaded.advisors, scope, mode, "项目配置");
+            if (prompt) pi.sendUserMessage(prompt);
             break;
           }
           case "review": {
