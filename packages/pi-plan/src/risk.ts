@@ -496,7 +496,8 @@ export function formatAcceptanceCard(p: Plan, scan?: WorkspaceDiffScan, currentF
         : m.outcome === "failed"
           ? `✗ 失败${m.observation ? `（${trimLine(m.observation)}）` : ""}`
           : `○ 未验证${m.observation ? `（${trimLine(m.observation)}）` : ""}`;
-      lines.push(`  ${i + 1}. ${m.name} — ${status}${staleTag}`);
+      const prefix = p.validation && p.milestones.length === 1 ? '' : `${i + 1}. ${m.name} — `;
+      lines.push(`  ${prefix}${status}${staleTag}`);
       if (m.reuse) lines.push(`    沿用依据：${m.reuse.reason}`);
       if (!m.evidence && p.gapNotes?.[m.name]) lines.push(`    影响与后续：${p.gapNotes[m.name]}`);
     }

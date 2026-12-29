@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { list, phase, root, type Plan } from "./state.ts";
+import { list, phase, root, statusLabels, type Plan } from "./state.ts";
 
 const version: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 type Event = "compact" | "command" | "focus" | "restore" | "state" | "authorization" | "interaction" | "tool" | "wiki" | "blocked" | "warp";
@@ -13,7 +13,7 @@ export interface LogMetrics {
   turns?: number;
 }
 type Row = {
-  time: string; version: string; session: string; plan?: string; status?: Plan["status"];
+  time: string; version: string; session: string; plan?: string; status?: (typeof statusLabels)[Plan["status"]];
   event: Event; action: string; result: string; reason?: string; metrics?: LogMetrics;
 };
 function day(date: Date) {
@@ -62,7 +62,7 @@ export function logEvent(ctx: ExtensionContext, p: Plan | undefined, event: Even
     version,
     session: ctx.sessionManager.getSessionId(),
     plan: p?.id,
-    status: p?.status,
+    status: p && statusLabels[p.status],
     event,
     action,
     result,
@@ -85,7 +85,7 @@ export function logWarpEvent(
     version,
     session: sessionId,
     plan: p?.id,
-    status: p?.status,
+    status: p && statusLabels[p.status],
     event: "warp",
     action,
     result,
@@ -192,8 +192,8 @@ export function scorecardReport(now = new Date()) {
   const all = [...active, ...archived];
   if (!all.length) return "任务产出记分卡 · 暂无本地规划记录。";
 
-  const completed = archived.filter((p) => p.status === "已完成");
-  const cancelled = archived.filter((p) => p.status === "已取消");
+  const completed = archived.filter((p) => p.status === "completed");
+  const cancelled = archived.filter((p) => p.status === "cancelled");
   const closed = completed.length + cancelled.length;
   const lines: string[] = [
     "任务产出记分卡 · 本机规划与近 30 天日志",

@@ -30,7 +30,15 @@ export const kinds = [
   "report",
 ] as const;
 export type Kind = (typeof kinds)[number];
-export const depths = ["自动", "轻量", "标准", "深度"] as const;
+// 中文标签同时是历史 plan.json 和 PlanSnapshot 的外部格式。
+export const depthLabels = { auto: '自动', light: '轻量', standard: '标准', deep: '深度' } as const;
+export const statusLabels = {
+  planning: '规划中', design_pending: '技术方案待确认', plan_drafting: '实施计划编写中',
+  plan_ready: '实施计划待提交', approval_pending: '待确认', ready: '待执行',
+  executing: '执行中', acceptance_pending: '待验收', completed: '已完成', cancelled: '已取消',
+} as const;
+export const depths = Object.keys(depthLabels) as (keyof typeof depthLabels)[];
+const statuses = Object.keys(statusLabels) as (keyof typeof statusLabels)[];
 export const workflows = ["standard", "bugfix"] as const;
 export type Workflow = (typeof workflows)[number];
 export const text = Type.String({ pattern: "\\S" });
@@ -120,24 +128,14 @@ const schema = Type.Object({
   updated: Type.Number(),
   workflow: Type.Optional(Type.Enum(workflows)),
   depth: Type.Enum(depths),
-  status: Type.Enum([
-    "规划中",
-    "技术方案待确认",
-    "实施计划编写中",
-    "实施计划待提交",
-    "待确认",
-    "待执行",
-    "执行中",
-    "待验收",
-    "已完成",
-    "已取消",
-  ] as const),
+  status: Type.Enum(statuses),
   decisions: Type.Array(text),
   explorationDecisions: Type.Optional(Type.Array(text)),
   supersededDecisions: Type.Optional(Type.Array(text)),
   questions: Type.Array(text),
   next: Type.String(),
   scope: Type.Optional(text),
+  validation: Type.Optional(text),
   grantSpec: Type.Optional(capabilityGrantSchema),
   governance: Type.Optional(governanceMetricsSchema),
   collaboration: Type.Optional(Type.Boolean()),
@@ -197,7 +195,7 @@ export function create(
 ): Plan {
   const now = Date.now();
   const workflow = options?.workflow;
-  const depth = options?.depth ?? (workflow === "bugfix" ? "轻量" : "自动");
+  const depth = options?.depth ?? (workflow === "bugfix" ? "light" : "auto");
   return {
     id: randomUUID(),
     goal,
@@ -207,7 +205,7 @@ export function create(
     updated: now,
     ...(workflow ? { workflow } : {}),
     depth,
-    status: "规划中",
+    status: "planning",
     decisions: [],
     questions: [],
     next: "",
@@ -221,7 +219,6 @@ export function createChild(
 ): Plan {
   const child = create(input.goal.trim(), parent.cwd, parent.storage);
   child.parentId = parent.id;
-  child.depth = parent.depth;
   const trimmedTitle = input.title?.trim();
   if (trimmedTitle) child.taskName = trimmedTitle.replace(/[`/\\\r\n]+/g, " ").trim().slice(0, 20);
   if (input.inheritDecisions !== false && parent.decisions.length) {
@@ -232,8 +229,8 @@ export function createChild(
     child.parentDocuments = Object.fromEntries(parentDocs);
   }
   child.next = parentDocs.length
-    ? "先读取父规划参考文档，再围绕本块目标完成调研、技术方案或实施计划。"
-    : "围绕本块目标完成调研、技术方案与实施计划。";
+    ? "先读取父规划参考文档，再按本块目标独立选择规划方式。"
+    : "按本块目标独立判断所需的规划与验证方式。";
   return child;
 }
 export function findPlan(id: string): { plan: Plan; archived: boolean } | undefined {
@@ -281,12 +278,17 @@ export function dir(id: string, archive = false) {
   return join(root(), archive ? "archive" : "active", id);
 }
 export function load(id: string, archive = false) {
-  const data: unknown = JSON.parse(
-    readFileSync(join(dir(id, archive), "plan.json"), "utf8"),
-  );
+  const stored: unknown = JSON.parse(readFileSync(join(dir(id, archive), 'plan.json'), 'utf8'));
+  if (!stored || typeof stored !== 'object' || !('status' in stored) || !('depth' in stored))
+    throw new Error(`规划记录无效：${id}`);
+  const data: unknown = {
+    ...stored,
+    status: statuses.find(key => statusLabels[key] === stored.status),
+    depth: depths.find(key => depthLabels[key] === stored.depth),
+  };
   if (!Value.Check(schema, data) || data.id !== id)
     throw new Error(`规划记录无效：${id}`);
-  if (data.status === "待执行" && data.next === "实施计划已确认，回复“开始执行”即可实施") data.next = "";
+  if (data.status === "ready" && data.next === "实施计划已确认，回复“开始执行”即可实施") data.next = "";
   if (archive && data.storage === "local") {
     for (const key of Object.keys(data.documents))
       data.documents[key] = join(dir(id, true), `${key}.md`);
@@ -310,27 +312,28 @@ export function atomic(path: string, content: string) {
 export function save(p: Plan) {
   if (!Value.Check(schema, p)) throw new Error("规划记录字段不完整");
   p.updated = Date.now();
-  atomic(join(dir(p.id), "plan.json"), JSON.stringify(p, null, 2) + "\n");
+  const stored = { ...p, status: statusLabels[p.status], depth: depthLabels[p.depth] };
+  atomic(join(dir(p.id), "plan.json"), JSON.stringify(stored, null, 2) + "\n");
 }
 export function archive(p: Plan) {
   mkdirSync(join(root(), "archive"), { recursive: true });
   renameSync(dir(p.id), dir(p.id, true));
 }
 export function writable(p: Plan) {
-  return p.status !== "已完成" && p.status !== "已取消";
+  return p.status !== "completed" && p.status !== "cancelled";
 }
 export function reopen(m: Plan["milestones"][number]): Plan["milestones"][number] {
   return { name: m.name, observation: m.evidence ?? m.observation };
 }
 export function canApprove(p: Plan) {
-  return p.status === "待确认" && !p.questions.length && p.milestones.length > 0 && !isPlanStale(p);
+  return p.status === "approval_pending" && !p.questions.length && p.milestones.length > 0 && !isPlanStale(p);
 }
 export function canStart(p: Plan) {
   return canApprove(p) || (
     writable(p) &&
     !p.questions.length &&
     p.milestones.some((m) => !m.evidence) &&
-    ["待执行", "执行中"].includes(p.status)
+    ["ready", "executing"].includes(p.status)
   );
 }
 export function canResumeReviewFix(p: Plan) {
@@ -338,12 +341,12 @@ export function canResumeReviewFix(p: Plan) {
     writable(p) &&
     !p.questions.length &&
     p.milestones.length > 0 &&
-    (p.status === "待验收" || p.status === "执行中")
+    (p.status === "acceptance_pending" || p.status === "executing")
   );
 }
 export function awaitDesignApproval(p: Plan) {
   delete p.pendingRevision;
-  p.status = "技术方案待确认";
+  p.status = "design_pending";
   p.next = "技术方案已保存，可选择在网页审核、确认、调整或暂缓";
 }
 export function recordReview(
@@ -369,18 +372,18 @@ export function recordReview(
     const stageName = stage === "design" ? "技术方案" : stage === "plan" ? "实施计划" : "代码验收";
     if (stage === "design") {
       p.pendingRevision = stage;
-      p.status = "规划中";
+      p.status = "planning";
       p.next = `第 ${round} 轮${stageName}审核未通过，请按审核意见修订并重新提交审核`;
     } else if (stage === "plan") {
       p.pendingRevision = stage;
       delete p.scope;
       delete p.collaboration;
-      p.status = "实施计划编写中";
+      p.status = "plan_drafting";
       p.next = `第 ${round} 轮${stageName}审核未通过，请按审核意见修订并重新提交审核`;
     } else {
       delete p.codeAccepted;
       p.pendingFeedback = entry.reason || "验收反馈待判定";
-      p.status = "执行中";
+      p.status = "executing";
       p.next = `第 ${round} 轮${stageName}提出修改意见，请按原执行范围原地补修并复验（无需重写实施计划）`;
     }
   }
@@ -401,13 +404,19 @@ export function formatReviewEntry(r: ReviewEntry): string {
   return `${stageName}第 ${r.round} 轮审核${verdictName}${r.reason ? `：${r.reason}` : ""}`;
 }
 export function phase(p: Plan) {
-  return p.status === "待确认" ? "实施计划待确认" : p.status;
+  if (p.status !== 'approval_pending') return statusLabels[p.status];
+  return p.documents.plan ? '实施计划待确认' : '执行范围待确认';
+}
+export function canSimplify(p: Plan) {
+  return p.status === 'planning' && !p.questions.length && !p.documents.design && !p.documents.plan &&
+    !p.pendingRevision && !p.hasExecuted && !p.milestones.length && !p.replanFocus &&
+    (p.depth === 'auto' || p.depth === 'light') && !isBugfix(p);
 }
 export function needsDesign(p: Plan) {
-  return p.status === "规划中" || p.status === "技术方案待确认";
+  return p.status === "planning" || p.status === "design_pending";
 }
 export function hasCurrentProposal(p: Plan) {
-  return !needsDesign(p) && p.status !== "实施计划编写中" && p.status !== "实施计划待提交";
+  return !needsDesign(p) && p.status !== "plan_drafting" && p.status !== "plan_ready";
 }
 function trimSummaryEvidence(value: string, max = 180): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
@@ -421,17 +430,54 @@ function formatChildLine(
 ): string {
   if (!found) return `○ ${prefix}${title} [待派生]${fallbackGoal ? ` — ${trimSummaryEvidence(fallbackGoal, 100)}` : ""}`;
   const c = found.plan;
-  const icon = c.status === "已完成" ? "✓" : c.status === "已取消" ? "×" : "●";
+  const icon = c.status === "completed" ? (c.acceptedGaps?.length ? '△' : '✓') : c.status === "cancelled" ? "×" : "●";
   const mTotal = c.milestones.length;
   const mDone = c.milestones.filter((m) => m.evidence).length;
   const mPart = mTotal ? ` · 里程碑 ${mDone}/${mTotal}` : "";
   const qPart = c.questions.length ? ` · 待决 ${c.questions.length}` : "";
   const vPart = c.charter?.verdict ? ` · ${formatAdoptionVerdict(c.charter.verdict)}` : "";
-  return `${icon} ${prefix}${title} [${c.id.slice(0, 8)} · ${phase(c)}${mPart}${qPart}${vPart}]`;
+  return `${icon} ${prefix}${title} [${c.id.slice(0, 8)} · ${childPhase(c)}${mPart}${qPart}${vPart}]`;
+}
+
+function childPhase(c: Plan) {
+  return c.status === 'completed' && c.acceptedGaps?.length ? '已接受遗留' : phase(c);
+}
+
+export function childResults(p: Plan) {
+  const streams = p.workstreams ?? [];
+  const linked = new Set(streams.map(w => w.planId));
+  const rows: string[] = [];
+  const pending: string[] = [];
+  const gaps: { name: string; note: string }[] = [];
+  let passed = 0, partial = 0;
+  function add(title: string, found: ReturnType<typeof findPlan>, prefix = '', goal?: string) {
+    rows.push(formatChildLine(prefix, title, found, goal));
+    const child = found?.plan;
+    if (!child || child.status !== 'completed') pending.push(title);
+    else if (child.acceptedGaps?.length) {
+      partial++;
+      for (const gap of child.acceptedGaps) {
+        const name = `${title} (${child.id.slice(0, 8)}) / ${gap}`;
+        const note = child.gapNotes?.[gap] ?? '';
+        gaps.push({name, note});
+        rows.push(`  遗留：${name} ${note}`);
+      }
+    } else passed++;
+  }
+  for (const [i, ws] of streams.entries()) {
+    const found = ws.planId ? findPlan(ws.planId) : undefined;
+    add(ws.planId && !found ? `${ws.title}（记录缺失）` : ws.title, found, `${i + 1}. `, ws.goal);
+  }
+  for (const item of childrenOf(p.id)) {
+    if (!linked.has(item.plan.id)) add(item.plan.taskName ?? trimSummaryEvidence(item.plan.goal, 28), item);
+  }
+  const total = passed + partial + pending.length;
+  const lines = total ? [`子规划拆解（通过 ${passed}/${total}，接受遗留 ${partial}）：`, ...rows] : [];
+  return { lines, pending, gaps };
 }
 
 export function syncChildCompletionToParent(child: Plan): boolean {
-  if (child.status !== "已完成" || !child.parentId) return false;
+  if (child.status !== "completed" || !child.parentId) return false;
   const parentFound = findPlan(child.parentId);
   if (!parentFound || parentFound.archived || !writable(parentFound.plan)) return false;
 
@@ -446,7 +492,7 @@ export function syncChildCompletionToParent(child: Plan): boolean {
   if (newChildDecisions.length) {
     parts.push(`关键决定：${newChildDecisions.slice(0, 3).map((d) => trimSummaryEvidence(d, 90)).join("；")}`);
   }
-  const summaryEntry = `子规划「${childLabel}」(${child.id.slice(0, 8)}) 已完成${parts.length ? ` — ${parts.join("；")}` : ""}`;
+  const summaryEntry = `子规划「${childLabel}」(${child.id.slice(0, 8)}) ${childPhase(child)}${parts.length ? ` — ${parts.join("；")}` : ""}`;
   const summaryKey = summaryEntry.replace(/\s+/g, " ").trim();
   if (parentDecisionKeys.has(summaryKey)) return false;
 
@@ -467,26 +513,7 @@ export function summary(p: Plan) {
           .join("，")}`
       : undefined;
 
-  const workstreams = p.workstreams ?? [];
-  const linkedIds = new Set(workstreams.map((w) => w.planId).filter((id): id is string => Boolean(id)));
-  const spawnedChildren = childrenOf(p.id);
-  const extraChildren = spawnedChildren.filter((item) => !linkedIds.has(item.plan.id));
-  const totalChunks = workstreams.length + extraChildren.length;
-  const childLines: string[] = [];
-  if (totalChunks > 0) {
-    let doneCount = 0;
-    const rows: string[] = [];
-    for (const [i, ws] of workstreams.entries()) {
-      const found = ws.planId ? findPlan(ws.planId) : undefined;
-      if (found?.plan.status === "已完成") doneCount++;
-      rows.push(formatChildLine(`${i + 1}. `, ws.title, found, ws.goal));
-    }
-    for (const extra of extraChildren) {
-      if (extra.plan.status === "已完成") doneCount++;
-      rows.push(formatChildLine("", extra.plan.taskName ?? trimSummaryEvidence(extra.plan.goal, 28), extra));
-    }
-    childLines.push(`子规划拆解（已完成 ${doneCount}/${totalChunks}）：`, ...rows);
-  }
+  const { lines: childLines } = childResults(p);
 
   return [
     p.goal,
@@ -497,7 +524,7 @@ export function summary(p: Plan) {
     p.charter?.successCriteria?.length && `立项成功指标：${p.charter.successCriteria.join("；")}`,
     p.charter?.killCriteria?.length && `止损线：${p.charter.killCriteria.join("；")}`,
     p.charter?.verdict && `采纳结论：${formatAdoptionVerdict(p.charter.verdict)}${p.charter.verdictNote ? `（${p.charter.verdictNote}）` : ""}`,
-    `${phase(p)} · ${isBugfix(p) ? "Bugfix · " : ""}${p.depth} · ${resolveGovernancePolicy(p).label} · ${p.taskId ?? p.storage} · ${p.cwd}`,
+    `${phase(p)} · ${isBugfix(p) ? "Bugfix · " : ""}${depthLabels[p.depth]} · ${resolveGovernancePolicy(p).label} · ${p.taskId ?? p.storage} · ${p.cwd}`,
     ...p.decisions.map((x) => "已定：" + x),
     ...p.questions.map((x) => "待定：" + x),
     ...childLines,
@@ -506,9 +533,10 @@ export function summary(p: Plan) {
     ...pendingDocs(p).map(d => `待同步 ${d.path} #${d.section} → ${d.names.join('、')}`),
     p.pendingFeedback ? `验收反馈待判定：${p.pendingFeedback}` : '',
     ...p.milestones.filter(m => !m.evidence && m.observation && m.outcome !== 'failed' && !m.outcomeSource).map(m => `待复验（历史观察不计为本轮结果）：${m.name}`),
+    ...(p.validation ? [`验证要求：${p.validation}`] : []),
     ...p.milestones.map(
       (m, i) =>
-        `${m.evidence ? "✓" : "○"} ${i + 1}. ${m.name} — ${m.evidence ? "已证实：" + trimSummaryEvidence(m.evidence) : m.outcome === "failed" ? "失败" : "未验证"}${m.observation ? "（观察：" + trimSummaryEvidence(m.observation) + "）" : ""}`,
+        `${m.evidence ? "✓" : "○"} ${p.validation && p.milestones.length === 1 ? '验证结果' : `${i + 1}. ${m.name}`} — ${m.evidence ? "已证实：" + trimSummaryEvidence(m.evidence) : m.outcome === "failed" ? "失败" : "未验证"}${m.observation ? "（观察：" + trimSummaryEvidence(m.observation) + "）" : ""}`,
     ),
     ...(p.acceptedGaps ?? []).map(name => `用户接受遗留：${name}${p.gapNotes?.[name] ? ` — ${p.gapNotes[name]}` : ''}`),
     ...(p.reviews?.length ? p.reviews.slice(-4).map((r) => `审核记录：${formatReviewEntry(r)}`) : []),

@@ -171,21 +171,21 @@ test("scorecardReport 聚合完成率、无遗留率、审核驳回与人工介�
   // 1 completed (clean), 2 cancelled => completion rate 1/3 (33% < 50% warning)
   const p1 = create(`${secret}-1`, "/tmp/repo-a", "local");
   p1.created = now.getTime() - 3 * 3600_000;
-  p1.status = "已完成";
+  p1.status = "completed";
   recordReview(p1, "design", "rejected", "secret reason");
   recordReview(p1, "design", "approved");
   recordReview(p1, "plan", "approved");
-  p1.status = "已完成";
+  p1.status = "completed";
   save(p1);
   archive(p1);
 
   const p2 = create(`${secret}-2`, "/tmp/repo-b", "local");
-  p2.status = "已取消";
+  p2.status = "cancelled";
   save(p2);
   archive(p2);
 
   const p3 = create(`${secret}-3`, "/tmp/repo-c", "local");
-  p3.status = "已取消";
+  p3.status = "cancelled";
   save(p3);
   archive(p3);
 

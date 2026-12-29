@@ -19,6 +19,12 @@ pi -e /Users/lg/workspace/pi-packages/packages/pi-plan
 
 以上是两个独立的起点。继续当前规划请直接对话，不必再次输入目标。`/plan` 不带参数打开菜单。
 
+默认根据目标、影响和验证方式选择下一步，不按代码行数分级：
+
+- 局部改动只确认范围和验证方法；多个检查点可用短清单。`plan_record propose` 传 `lightweight:true`、`scope` 和 `validation` 或 `milestones`，无需写文档。单目标通过 `verify(index:1, evidence:...)` 记录证据，仍需最终验收。
+- 路径明确但需交接时，`plan_document(kind:"plan", standalone:true)` 可直接写一份完整实施计划。关键设计取舍先确认技术方案，再写计划。L3 请求不能通过无正文任务恢复或换范围执行。
+- 多个独立成果可拆分。新子规划重新判断所需步骤，不继承父授权。父项验收区分通过、未验收和接受遗留；子项未派生时不能直接结项。
+
 ## 常用操作
 
 | 命令 | 效果 |
@@ -32,7 +38,7 @@ pi -e /Users/lg/workspace/pi-packages/packages/pi-plan
 | `/plan consult [范围]` | 发起动态专家团会诊与立项评议（支持按议题动态定制专家阵容、读取 `.pi-plan/advisors.json` 或默认专家团，获批后支持 `agent_send` 多轮交叉质询） |
 | `/plan review` | 待审核阶段可发起网页人工审核（浏览器阅读并提交通过/不通过），也可当前会话自审、独立文档评审或深度源码评审（加载 `pi-warp` 时启用只读成员） |
 | `/plan approve` | 技术方案待确认：也可直接回复“确认方案”，继续编写实施计划；实施计划待确认：审核通过后直接进入执行 |
-| `/plan execute` | 确认并授权执行当前里程碑；有未决问题或缺少实施计划时不会启动 |
+| `/plan execute` | 按当前提案授权执行；有未决问题、缺少提案或范围时不会启动 |
 | `/plan doctor` | 诊断当前分支、最近 7 天使用情况、高频错误、任务产出记分卡（完成率/审核驳回/人工介入），或只读核对当前工作目录的 Wiki 关联 |
 | `/plan progress` | 收起或展开进度 |
 | `/plan pause` | 解除聚焦，回到普通 Pi。运行中请先按 Esc 停止 |

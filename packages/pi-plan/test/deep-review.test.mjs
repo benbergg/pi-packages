@@ -236,7 +236,7 @@ test("3-stage auto-review pipeline: design -> plan -> execution auto-triggers on
 
   // 1. Design stage: first request_design triggers auto-review; second goes directly to human review panel
   const p = create("全自动三阶段评审流水线", f.cwd, "local");
-  p.status = "技术方案待确认";
+  p.status = "design_pending";
   p.documents.design = join(f.cwd, "design.md");
   writeFileSync(p.documents.design, "# Design\n");
   save(p);
@@ -353,7 +353,7 @@ test("3-stage auto-review pipeline: design -> plan -> execution auto-triggers on
 
   // 4. Turning off autoReview via /plan settings skips auto-review
   const pLight = create("关闭自动评审测试", f.cwd, "local");
-  pLight.status = "技术方案待确认";
+  pLight.status = "design_pending";
   pLight.documents.design = join(f.cwd, "design2.md");
   writeFileSync(pLight.documents.design, "# Design 2\n");
   save(pLight);
@@ -394,7 +394,7 @@ test("/plan settings review model dropdown prefers scoped-models (enabledModels)
 test("plan_document 支持 sections 批量更新多个章节并只递增一次设计版本", async (t) => {
   const f = await setupSession(t, { withWarp: false });
   const p = create("批量改章节测试", f.cwd, "local");
-  p.status = "规划中";
+  p.status = "planning";
   save(p);
   await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
 
@@ -438,7 +438,7 @@ test("plan_document 支持 sections 批量更新多个章节并只递增一次�
 test("验收前 Code Review 补修闭环：checkpoint 不清零执行权、手动 /plan review 不重复触发自动评审", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("验收前评审补修闭环", f.cwd, "local");
-  p.status = "待执行";
+  p.status = "ready";
   p.scope = "仅修改本地文件并验证";
   p.milestones = [{ name: "实现核心逻辑" }];
   save(p);
@@ -458,7 +458,7 @@ test("验收前 Code Review 补修闭环：checkpoint 不清零执行权、手�
   await f.session.prompt("执行并验证");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
-  assert.equal(load(p.id).status, "待验收");
+  assert.equal(load(p.id).status, "acceptance_pending");
 
   // 2. 用户手动触发 /plan review -> 深度源码评审（execution）
   // 应同步标记 autoReviewed.execution = true，且保留执行权；随后 checkpoint 不得清零 executing
@@ -503,7 +503,7 @@ test("验收前 Code Review 补修闭环：checkpoint 不清零执行权、手�
 test("无原会话授权时从待验收恢复执行不死锁，且执行中暂停态提示词不诱导重写计划", async (t) => {
   // 1. 校验 instructions(p, false) 在 status=执行中 时给出恢复执行提示，而非编写实施计划提示
   const paused = create("恢复执行提示校验", "/tmp/demo", "local");
-  paused.status = "执行中";
+  paused.status = "executing";
   paused.milestones = [{ name: "M1", evidence: "已验" }];
   const pausedPrompt = instructions(paused, false);
   assert.match(pausedPrompt, /request_execution/);
@@ -512,7 +512,7 @@ test("无原会话授权时从待验收恢复执行不死锁，且执行中暂�
   // 2. 模拟会话重启（无 grant）后恢复一个处于待验收、全部里程碑已验证的规划
   const f = await setupSession(t, { withWarp: false });
   const p = create("重启后待验收补修", f.cwd, "local");
-  p.status = "待验收";
+  p.status = "acceptance_pending";
   p.scope = "仅修改本地测试与源码";
   p.milestones = [{ name: "核心实现", evidence: "原验证通过" }];
   save(p);
@@ -538,7 +538,7 @@ test("无原会话授权时从待验收恢复执行不死锁，且执行中暂�
 
   // 路径 B：再次模拟重启（无 grant）且全部里程碑已验证，直接调用 request_execution 也能恢复执行
   const p2 = create("重启后直接 request_execution", f.cwd, "local");
-  p2.status = "待验收";
+  p2.status = "acceptance_pending";
   p2.scope = "仅修改本地测试与源码";
   p2.milestones = [{ name: "核心实现", evidence: "原验证通过" }];
   save(p2);
@@ -625,7 +625,7 @@ test("验收增强：代码变更触发增量复审、未变更不重审；支�
   git(["commit", "-m", "init"]);
 
   const p = create("验收增量复审与解耦结项", f.cwd, "local");
-  p.status = "待执行";
+  p.status = "ready";
   p.scope = "仅修改 app.ts 并验证";
   p.milestones = [{ name: "完成改动" }];
   save(p);
@@ -689,7 +689,7 @@ test("验收增强：代码变更触发增量复审、未变更不重审；支�
   await f.session.waitForIdle();
   assert.equal(f.panels.length, 1, "human acceptance panel should open when diff unchanged");
   assert.equal(f.toolResults[1].isError, false, "write must succeed after human feedback without replan");
-  assert.equal(load(p.id).status, "待验收");
+  assert.equal(load(p.id).status, "acceptance_pending");
 
   // 4. 修改 v=4 后再次 accept 触发第 3 轮增量复审；复审后无改动 accept -> 选择「通过代码验收（暂不归档）」
   f.toolResults.length = 0;
@@ -714,14 +714,14 @@ test("验收增强：代码变更触发增量复审、未变更不重审；支�
   await f.session.waitForIdle();
   assert.equal(f.panels.length, 1);
   assert.equal(load(p.id).codeAccepted, true);
-  assert.equal(load(p.id).status, "待验收", "code-only acceptance keeps plan active for commit/staging");
+  assert.equal(load(p.id).status, "acceptance_pending", "code-only acceptance keeps plan active for commit/staging");
   assert.match(f.toolResults[0].result.content[0].text, /已通过代码验收/);
 });
 
 test("防回归：/plan done 不提前锁死已完成态、终态提示不误导、/plan reopen 可退回补修、手动评审显式告知保留执行权", async (t) => {
   // 1. 终态 instructions() 不应 fall-through 到实施计划编写提示
   const donePlan = create("终态提示校验", "/tmp/demo", "local");
-  donePlan.status = "已完成";
+  donePlan.status = "completed";
   const donePrompt = instructions(donePlan, false);
   assert.match(donePrompt, /完成\/结项态/);
   assert.doesNotMatch(donePrompt, /作为实施负责人，按已确认的技术方案组织可验证的实施计划/);
@@ -737,7 +737,7 @@ test("防回归：/plan done 不提前锁死已完成态、终态提示不误导
   // 3. 待验收态执行 /plan done：走 plan_record accept 而不直接写死 已完成（暂不结项后仍为待验收）
   const f = await setupSession(t, { withWarp: false });
   const p = create("done 不提前锁死测试", f.cwd, "local");
-  p.status = "待验收";
+  p.status = "acceptance_pending";
   p.scope = "仅修改本地文件并验证";
   p.milestones = [{ name: "核心实现", evidence: "已通过" }];
   save(p);
@@ -751,11 +751,11 @@ test("防回归：/plan done 不提前锁死已完成态、终态提示不误导
   await f.session.prompt("/plan done");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
-  assert.equal(load(p.id).status, "待验收", "/plan done in 待验收 must not prematurely set status=已完成");
+  assert.equal(load(p.id).status, "acceptance_pending", "/plan done in 待验收 must not prematurely set status=已完成");
 
   // 4. 历史未归档的 已完成 任务：request_execution 给出明确提示，/plan reopen 确认后退回待验收并可恢复执行
   const stuck = create("未归档已完成任务恢复", f.cwd, "local");
-  stuck.status = "已完成";
+  stuck.status = "completed";
   stuck.scope = "仅修改本地文件并验证";
   stuck.milestones = [{ name: "核心实现", evidence: "已通过" }];
   save(stuck);
@@ -775,7 +775,7 @@ test("防回归：/plan done 不提前锁死已完成态、终态提示不误导
 
   f.answers.push("确认");
   await f.session.prompt("/plan reopen");
-  assert.equal(load(stuck.id).status, "待验收", "/plan reopen should restore unarchived completed plan to 待验收");
+  assert.equal(load(stuck.id).status, "acceptance_pending", "/plan reopen should restore unarchived completed plan to 待验收");
 
   f.toolResults.length = 0;
   f.answers.push("确认并执行");
@@ -798,7 +798,7 @@ test("防回归：/plan done 不提前锁死已完成态、终态提示不误导
 test("request_design 精确区分未决问题与缺文档报错，且 replan 自动复审注入局部修订聚焦护栏", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("局部修订复审与精准报错测试", f.cwd, "local");
-  p.status = "规划中";
+  p.status = "planning";
   p.questions = ["是否保留旧接口兼容？"];
   save(p);
   await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
@@ -823,7 +823,7 @@ test("request_design 精确区分未决问题与缺文档报错，且 replan 自
 
   // 模拟执行中 replan(target: "plan") 后重新 propose，自动复审提示包应携带局部修订复审聚焦说明
   const p2 = create("replan 聚焦复审测试", f.cwd, "local");
-  p2.status = "执行中";
+  p2.status = "executing";
   await localDocument(p2, "design", "# Design\n\n## 1. 目标\n\n验证探针\n");
   await localDocument(
     p2,
@@ -860,7 +860,7 @@ test("PoC 预研模式注入防膨胀护栏，且执行期多次 replan 达到�
   const f = await setupSession(t, { withWarp: true });
   const p = create("PoC 防膨胀与自动评审熔断测试", f.cwd, "local");
   p.charter = { mode: "poc" };
-  p.status = "执行中";
+  p.status = "executing";
   p.hasExecuted = true;
   p.autoReviewed = { design: true, plan: true };
   p.autoReviewRounds = { design: 2, plan: 2 };
@@ -902,5 +902,5 @@ test("PoC 预研模式注入防膨胀护栏，且执行期多次 replan 达到�
   assert.equal(f.toolResults.at(-1).isError, false, JSON.stringify(f.toolResults.at(-1)));
   assert.equal(f.panels.length, 1, "repeated mid-execution replan beyond cap should go directly to human panel");
   assert.match(f.panels[0], /实施计划评审/);
-  assert.equal(load(p.id).status, "执行中");
+  assert.equal(load(p.id).status, "executing");
 });

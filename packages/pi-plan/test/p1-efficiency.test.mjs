@@ -115,7 +115,7 @@ test("P1-5: L1 PoC/轻量 exempts execution auto-review and unstructured review 
 
 test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop guidance", async () => {
   const p = create("PoC 验证", "/tmp/demo", "local");
-  p.status = "执行中";
+  p.status = "executing";
   p.milestones = [{ name: "M1 最小垂直切片" }, { name: "M2 批量对比" }];
   const fakeCtx = { cwd: "/tmp/demo", hasUI: false };
   const noopSave = () => {};
@@ -184,11 +184,11 @@ test("P1-7: policy instructions enforce PoC MVP-first vertical slice, parallel r
   assert.match(designPrompt, /最小垂直切片优先（MVP-First）/);
   assert.match(designPrompt, /并行批量发起/);
 
-  poc.status = "实施计划编写中";
+  poc.status = "plan_drafting";
   const planPrompt = instructions(poc, false);
   assert.match(planPrompt, /最小垂直切片优先（MVP-First）/);
 
-  poc.status = "执行中";
+  poc.status = "executing";
   const execPrompt = instructions(poc, true);
   assert.match(execPrompt, /不要每跑失败一次就调用 verify/);
   assert.match(execPrompt, /不要为更新 next 单独调用 checkpoint/);

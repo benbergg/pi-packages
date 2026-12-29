@@ -145,7 +145,7 @@ test("lintReadability 对结构化示例与代码块不误报", () => {
 
 test("summary 截断过长里程碑证据避免系统提示词膨胀", () => {
   const p = create("目标", "/tmp/repo", "local");
-  p.status = "执行中";
+  p.status = "executing";
   p.milestones = [{ name: "M1", evidence: "已验证通过：".repeat(50) }];
   const text = summary(p);
   const line = text.split("\n").find((l) => l.includes("M1")) ?? "";

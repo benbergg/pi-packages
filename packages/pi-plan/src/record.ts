@@ -11,6 +11,7 @@ import {
   adoptionVerdicts,
   awaitDesignApproval,
   formatAdoptionMode,
+  canSimplify,
   isBugfix,
   needsDesign,
   phase,
@@ -94,7 +95,8 @@ export const recordSchema = Type.Object(
     milestones: Type.Optional(
       Type.Array(text, { minItems: 1, uniqueItems: true, description: "按实施顺序列出全部里程碑名称" }),
     ),
-    lightweight: Type.Optional(Type.Boolean({ description: "仅限无方案、无计划正文的简单改动，直接提交轻量里程碑" })),
+    lightweight: Type.Optional(Type.Boolean({ description: "无正文简案：传 scope 和 validation，或 scope 和 milestones 清单，直接请求执行确认" })),
+    validation: Type.Optional(Type.String({ pattern: "\\S", description: "简案不传 milestones 时必填，说明如何验证目标" })),
     index: Type.Optional(Type.Integer({ minimum: 1 })),
     affected: Type.Optional(Type.Array(text, { description: "propose 修订时需要重新验证的原里程碑名称" })),
     dropMilestones: Type.Optional(
@@ -219,17 +221,17 @@ export async function record(
     if (p.autoReviewed) delete p.autoReviewed.execution;
     delete p.pendingFeedback;
     if (u.target === "patch") {
-      if (!['待验收','执行中','待执行'].includes(p.status) || !p.milestones.length) {
+      if (!['acceptance_pending','executing','ready'].includes(p.status) || !p.milestones.length) {
         throw new Error("尚未进入实施阶段，局部微调请直接更新技术方案或实施计划，无需 replan(target:\"patch\")");
       }
       p.milestones = p.milestones.map(m => affected.has(m.name) ? reopen(m) : m);
       for (const name of added) p.milestones.push({ name });
       p.replanFocus = u.next?.trim() || patchName || "局部需求微调（不改架构与契约边界）";
       p.next = u.next?.trim() || "按局部微调范围直接实施并验证，无需重走设计/计划双审批";
-      if (p.status === "待验收" && p.milestones.some((m) => !m.evidence)) {
-        p.status = authorized ? "执行中" : "待执行";
-      } else if (!authorized && p.status === "执行中") {
-        p.status = "待执行";
+      if (p.status === "acceptance_pending" && p.milestones.some((m) => !m.evidence)) {
+        p.status = authorized ? "executing" : "ready";
+      } else if (!authorized && p.status === "executing") {
+        p.status = "ready";
       }
       save(p);
       const cleanupNote =
@@ -252,7 +254,8 @@ export async function record(
     };
     const toPlan =
       (u.target ?? "plan") === "plan" &&
-      ((Boolean(p.documents.design) && !needsDesign(p)) || (isBugfix(p) && Boolean(p.documents.plan)));
+      (p.documents.design ? !needsDesign(p) : Boolean(p.documents.plan || p.hasExecuted));
+    delete p.validation;
     p.replanFocus = u.next?.trim() || (toPlan ? "按问题或审核意见局部修订实施计划" : "按问题或审核意见局部修订技术方案");
     if (toPlan) {
       if (p.autoReviewed) {
@@ -260,7 +263,7 @@ export async function record(
         delete p.autoReviewed.execution;
       }
       p.pendingRevision = "plan";
-      p.status = "实施计划编写中";
+      p.status = "plan_drafting";
       p.next = u.next ?? "按问题或审核意见修订实施计划，再重新提交审核";
     } else {
       if (p.autoReviewed) {
@@ -269,13 +272,13 @@ export async function record(
         if (!p.hasExecuted) delete p.autoReviewed.plan;
       }
       p.pendingRevision = "design";
-      p.status = "规划中";
+      p.status = "planning";
       p.next = u.next ?? "澄清问题，核对技术方案";
     }
   } else if (p.questions.length && needsDesign(p)) {
     delete p.scope;
     delete p.collaboration;
-    p.status = "规划中";
+    p.status = "planning";
     p.next = u.next ?? "澄清问题，核对技术方案";
   } else if (needsDesign(p) && p.documents.design && u.action === "checkpoint" && !p.questions.length && p.pendingRevision !== "design") {
     awaitDesignApproval(p);
@@ -305,7 +308,7 @@ export async function record(
       delete p.replanFocus;
       delete p.designSkippedConfirm;
       if (!u.questions) p.questions = [];
-      p.status = "规划中";
+      p.status = "planning";
       p.next = u.next ?? "围绕已锁定目标完成源码核验与技术方案设计";
       const lockedDecision = `锁定本轮目标：${nextGoal}${p.charter?.mode ? `（${formatAdoptionMode(p.charter.mode)}）` : ""}`;
       if (!u.decisions) {
@@ -357,7 +360,7 @@ export async function record(
       if (!items?.length) throw new Error("需要 question 与 options，或 prompts");
       const formatted = items.map((q) => `${q.question}（${q.options.join(" / ")}）`);
       p.questions = [...new Set([...p.questions, ...formatted])];
-      if (needsDesign(p)) p.status = "规划中";
+      if (needsDesign(p)) p.status = "planning";
       save(p);
       if (!ctx.hasUI) return "请在回复中询问：" + formatted.join("；");
       const replies = items.length === 1
@@ -397,10 +400,18 @@ export async function record(
       return answered.join("\n") + cleanupHint;
     }
     case "propose": {
+      if (u.lightweight && (p.documents.design || p.documents.plan || p.pendingRevision || p.depth === 'standard' || p.depth === 'deep'))
+        throw new Error('已有正文或待修订内容，不能用轻量提交跳过审核');
+      if (u.lightweight && !u.milestones) {
+        if (!canSimplify(p) || !u.scope?.trim() || reviewOnly(u.scope) || !u.validation?.trim())
+          throw new Error('简案仅限初次轻量或自动规划，先解决待决问题并提供 scope 和 validation');
+        u.milestones = [p.goal];
+        p.validation = u.validation.trim();
+      } else delete p.validation;
       if (!u.milestones || p.questions.length) throw new Error("先解决待决问题并提供 milestones");
       if (needsDesign(p) && !(u.lightweight && !p.documents.design && !p.documents.plan) && !(isBugfix(p) && Boolean(p.documents.plan)))
         throw new Error("先保存技术方案并等待确认，不能用需求答复代替方案确认");
-      if (p.status === "实施计划编写中") throw new Error("先按已确认的技术方案保存实施计划正文");
+      if (p.status === "plan_drafting") throw new Error("先按已确认的技术方案保存实施计划正文");
       if (!u.lightweight && (!u.scope || reviewOnly(u.scope)))
         throw new Error("正式实施计划必须提供 scope（批准后的执行范围与边界），审核通过将直接进入执行");
       const previous = p.milestones;
@@ -439,8 +450,8 @@ export async function record(
       p.scope = u.scope && !reviewOnly(u.scope) ? u.scope : undefined;
       p.grantSpec = p.scope ? u.grantSpec : undefined;
       p.collaboration = p.scope ? u.collaboration : undefined;
-      p.status = "待确认";
-      p.next = u.next ?? "核对实施计划和执行范围，选择执行或提出修改意见";
+      p.status = "approval_pending";
+      p.next = u.next ?? (u.lightweight ? '核对改动与执行范围' : '核对实施计划和执行范围，选择执行或提出修改意见');
       break;
     }
     case "verify": {
@@ -450,7 +461,7 @@ export async function record(
       const entries = u.results ?? (u.index !== undefined && u.evidence ? [{ index: u.index, evidence: u.evidence, outcome: u.outcome }] : []);
       if (
         !authorized ||
-        (p.status !== "执行中" && p.status !== "待验收") ||
+        (p.status !== "executing" && p.status !== "acceptance_pending") ||
         (!entries.length && !u.reuse) ||
         entries.some((e) => !p.milestones[e.index - 1] || !e.evidence)
       )
@@ -490,12 +501,12 @@ export async function record(
       }
       if (p.milestones.every((m) => m.evidence) && !pendingDocs(p).length) {
         if (u.affected?.length) delete p.codeAccepted;
-        p.status = "待验收";
+        p.status = "acceptance_pending";
         p.next = "核对验证结果后用 plan_record accept 验收并结项（/plan done 亦可）";
         save(p);
         return `已保存 · ${phase(p)}（全部 ${p.milestones.length} 项里程碑已通过；请核对交付说明后直接调用 plan_record accept 发起验收，无需停下询问是否继续）`;
       }
-      p.status = '执行中';
+      p.status = 'executing';
       delete p.codeAccepted;
       if (p.autoReviewed) delete p.autoReviewed.execution;
       p.next = '处理未通过项并复验';

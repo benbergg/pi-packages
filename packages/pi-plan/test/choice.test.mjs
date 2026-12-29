@@ -31,7 +31,7 @@ test("冲突取消、无 UI 不代选；分别命名后展示最终目标", asyn
 
 test("同名修订不沿用通过证据，单条缺 index 单独提示", async () => {
   const p = create("修订", process.cwd(), "local");
-  p.status="实施计划待提交";
+  p.status="plan_ready";
   p.revised=true;
   p.milestones=[{name:"检查", evidence:"旧观察"}];
   await assert.rejects(record(p,{action:"propose",scope:"本地验证",milestones:["检查"]},{},false,()=>{},assert.fail), /affected/);
@@ -107,7 +107,7 @@ test("多题澄清一次传递至 pi-ask，后续阶段 ask 不销毁状态与�
     return { status: "submitted", answers: [{ selected: ["保留"] }, { selected: ["本月"] }] };
   });
   const p = create("目标", process.cwd(), "local");
-  p.status = "实施计划编写中";
+  p.status = "plan_drafting";
   p.scope = "仅修改本地测试";
   p.documents.design = "/tmp/design.md";
   const res = await record(
@@ -126,7 +126,7 @@ test("多题澄清一次传递至 pi-ask，后续阶段 ask 不销毁状态与�
     api.askQuestions,
   );
   assert.match(res, /历史数据：保留[\s\S]+范围：本月/);
-  assert.equal(p.status, "实施计划编写中");
+  assert.equal(p.status, "plan_drafting");
   assert.equal(p.scope, "仅修改本地测试");
   assert.deepEqual(p.questions, []);
   assert.deepEqual(p.decisions, ["历史数据：保留", "范围：本月"]);

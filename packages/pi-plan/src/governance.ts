@@ -84,7 +84,7 @@ export function resolveGovernancePolicy(p: Pick<Plan, "depth" | "charter" | "gra
   const isSensitive = touchesSensitiveGrantPath(p.grantSpec);
   const isBudgetedExternal = p.grantSpec?.externalPolicy === "budgeted";
 
-  if (p.depth === "深度" || isSensitive || (isBudgetedExternal && p.charter?.mode !== "poc")) {
+  if (p.depth === "deep" || isSensitive || (isBudgetedExternal && p.charter?.mode !== "poc")) {
     return {
       tier: "L3",
       label: "L3 生产高危",
@@ -97,9 +97,9 @@ export function resolveGovernancePolicy(p: Pick<Plan, "depth" | "charter" | "gra
     };
   }
 
-  if (p.depth === "轻量" || p.charter?.mode === "poc" || p.charter?.mode === "watch") {
-    const isBugfixLight = p.workflow === "bugfix" && p.depth === "轻量";
-    const isLight = p.depth === "轻量";
+  if (p.depth === "light" || p.charter?.mode === "poc" || p.charter?.mode === "watch") {
+    const isBugfixLight = p.workflow === "bugfix" && p.depth === "light";
+    const isLight = p.depth === "light";
     return {
       tier: "L1",
       label: isBugfixLight ? "L1 轻量修复" : isLight ? "L1 轻量改动" : "L1 实验/PoC",

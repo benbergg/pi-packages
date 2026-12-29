@@ -216,6 +216,62 @@ async function createSplitFixture(t, options = {}) {
   };
 }
 
+test('父项 done 与 accept 拦截未派生子项', async t => {
+  const f = await createSplitFixture(t);
+  await f.prompt('/plan 父项');
+  const parent = list()[0];
+  await f.prompt('拆分', [['plan_record', {action:'split',chunks:[{title:'A',goal:'改文案'}]}]]);
+  await f.prompt('/plan done');
+  assert.equal(load(parent.id).status,'planning');
+  await f.prompt('验收',[['plan_record',{action:'accept'}]]);
+  assert.match(f.results.at(-1).result.content[0].text,/尚未验收：A/);
+});
+
+test('子项全部通过不替代集成验证，重开后父项重新核对子结果', async t => {
+  const f = await createSplitFixture(t);
+  await f.prompt('/plan 联合验收');
+  const parent = list()[0];
+  const child = createChild(parent,{title:'接口',goal:'接口确认'});
+  child.status = 'completed';
+  save(child);
+  parent.milestones = [{name:'集成验证'}];
+  parent.status = 'acceptance_pending';
+  save(parent);
+  await f.prompt('/plan resume '+parent.id);
+  const accept = [['plan_record',{action:'accept'}]];
+  await f.prompt('验收',accept);
+  assert.match(f.results.at(-1).result.content[0].text,/待复验：集成验证/);
+  child.status = 'acceptance_pending';
+  save(child);
+  await f.prompt('再次验收',accept);
+  assert.match(f.results.at(-1).result.content[0].text,/尚未验收：接口/);
+});
+
+for (const partial of [false,true]) test(`父项汇总须确认，接受遗留=${partial}`, async t => {
+  const f = await createSplitFixture(t);
+  await f.prompt('/plan 分块交付');
+  const parent = list()[0];
+  for (const title of ['文案','契约']) {
+    const child = createChild(parent,{title,goal:title});
+    child.status = 'completed';
+    if (partial && title === '契约') {
+      child.acceptedGaps = ['集成'];
+      child.gapNotes = {集成:'待联调'};
+    }
+    save(child);
+  }
+  const accept = [['plan_record',{action:'accept'}]];
+  await f.prompt('先看',accept,['暂不结项']);
+  assert.equal(load(parent.id).status,'planning');
+  const panel = f.panels.at(-1);
+  assert.match(panel,partial ? /通过 1\/2，接受遗留 1/ : /通过 2\/2，接受遗留 0/);
+  if (partial) assert.match(panel,/待联调/);
+  await f.prompt('确认',accept,[partial ? '接受以上遗留并结项（不计为通过）' : '验收并结项并应用以上变更']);
+  const done = findPlan(parent.id);
+  assert.equal(done.archived,true);
+  assert.equal(done.plan.acceptedGaps.length,Number(partial));
+});
+
 test("state: createChild, findPlan, childrenOf, and live parent/child summary aggregation", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "plan-split-state-"));
   const agentDir = join(tmp, "agent");
@@ -225,7 +281,7 @@ test("state: createChild, findPlan, childrenOf, and live parent/child summary ag
 
   const parent = create("VXE 表格稳定性整体重构", cwd, "local");
   parent.taskName = "VXE整体重构";
-  parent.depth = "深度";
+  parent.depth = "deep";
   parent.decisions = ["共享不变量：绝不触发误点击", "先 PoC 再接入生产"];
   await localDocument(parent, "design", "# 总体技术方案\n\n共享架构约束。");
   save(parent);
@@ -235,11 +291,11 @@ test("state: createChild, findPlan, childrenOf, and live parent/child summary ag
     goal: "先在隔离环境验证 VXE 行身份影子核验",
   });
   assert.equal(child1.parentId, parent.id);
-  assert.equal(child1.depth, "深度");
+  assert.equal(child1.depth, "auto");
   assert.deepEqual(child1.decisions, parent.decisions);
   assert.equal(child1.parentDocuments?.design, parent.documents.design);
   child1.milestones = [{ name: "复现错行", evidence: "44/44 通过" }];
-  child1.status = "已完成";
+  child1.status = "completed";
   child1.charter = { mode: "poc", verdict: "iterate", verdictNote: "继续下一阶段" };
   save(child1);
   archive(child1);
@@ -261,7 +317,7 @@ test("state: createChild, findPlan, childrenOf, and live parent/child summary ag
   assert.equal(childrenOf(parent.id).length, 1);
 
   const parentSum = summary(parent);
-  assert.match(parentSum, /子规划拆解（已完成 1\/2）：/);
+  assert.match(parentSum, /子规划拆解（通过 1\/2，接受遗留 0）：/);
   assert.match(parentSum, /✓ 1\. 影子核验 PoC \[.+ · 已完成 · 里程碑 1\/1 · 继续迭代\]/);
   assert.match(parentSum, /○ 2\. 取消机制探针 \[待派生\]/);
 
@@ -363,7 +419,7 @@ test("/plan split <目标> falls back cleanly when newSession unavailable and bl
   // Running /plan split from inside child offers returning to parent
   await f.prompt("/plan split", [], ["查看父规划摘要"]);
   assert.ok(
-    f.notes.some((n) => n.includes("子规划拆解（已完成 0/1）")),
+    f.notes.some((n) => n.includes("子规划拆解（通过 0/1，接受遗留 0）")),
     `expected parent summary in notes: ${f.notes.join("\n---\n")}`,
   );
 });

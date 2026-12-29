@@ -272,7 +272,7 @@ export async function evaluateToolCall(
   const current = s.current;
   if (
     name === "wiki_task_close_preview" &&
-    (s.closing || current.status === "待验收" || current.status === "已完成" || (s.executing && e.parentToolCallId)) &&
+    (s.closing || current.status === "acceptance_pending" || current.status === "completed" || (s.executing && e.parentToolCallId)) &&
     e.input.taskId === current.taskId &&
     !e.input.sourcePath
   ) {
@@ -318,7 +318,7 @@ export async function evaluateToolCall(
         if (!baseline && await g.choices.confirmAction(ctx, '交付基线不可比', '请人工核对验收后交付未变，确认仍可归档？') && s.current === current && s.closing) return;
         if (s.current !== current) return deny('当前任务已变化');
         const p = structuredClone(current);
-        p.status = '待验收';
+        p.status = 'acceptance_pending';
         p.next = '归档前交付基线变化或不可比，请重新核对证据和遗留';
         delete p.acceptedBaseline;
         delete p.acceptedGaps;

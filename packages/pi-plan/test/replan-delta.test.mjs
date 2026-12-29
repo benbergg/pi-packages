@@ -130,7 +130,7 @@ function mockTurns(session, turns) {
 test("replan(target=patch): keeps execution grant, preserves passed milestones, supersedes old decisions, and syncs design section without double approval", async (t) => {
   const f = await setupSession(t, { withWarp: false });
   const p = create("小红书日报优化", f.cwd, "local");
-  p.status = "待执行";
+  p.status = "ready";
   p.designVersion = 1;
   p.planDesignVersion = 1;
   p.decisions = ["正文展示中性和负面笔记", "互动量>=100标红"];
@@ -218,7 +218,7 @@ test("replan(target=patch): keeps execution grant, preserves passed milestones, 
   assert.equal(f.panels.length, 1, "only initial execution confirmation panel should appear; no double approval");
 
   const saved = load(p.id);
-  assert.equal(saved.status, "执行中");
+  assert.equal(saved.status, "executing");
   assert.equal(saved.governance?.replanCount ?? 0, 0, "patch replan must not consume replanCount");
   assert.equal(saved.autoReviewed?.design, true, "patch replan must not clear autoReviewed");
   assert.equal(saved.milestones[0].evidence, "已通过 151 例", "unrelated passed milestone must stay verified");
@@ -231,7 +231,7 @@ test("replan(target=patch): keeps execution grant, preserves passed milestones, 
 test("replan(target=design): dedicated replanDesignReviewCount triggers auto-review even when initial pool is exhausted, allows agent_send, skips overwrite confirm, and flags stale verdicts", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("按公司每轮合并发信架构重构", f.cwd, "local");
-  p.status = "执行中";
+  p.status = "executing";
   p.hasExecuted = true;
   p.designVersion = 1;
   p.planDesignVersion = 1;

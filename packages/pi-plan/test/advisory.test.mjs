@@ -523,7 +523,7 @@ test("/plan scout command supports dynamic research team composition", async (t)
 test("accept persists frontier verdict and verdictNote on charter and displays in acceptance panel", async (t) => {
   const f = await setupSession(t, { withWarp: false });
   const p = create("基于 EvalBench 做本仓回归评测 PoC", f.cwd, "local");
-  p.status = "待验收";
+  p.status = "acceptance_pending";
   p.milestones = [{ name: "完成 PoC 对比评测并产出数据报告", evidence: "基准测试完成，误报率 24%" }];
   p.autoReviewed = { execution: true };
   p.charter = {
@@ -560,7 +560,7 @@ test("accept persists frontier verdict and verdictNote on charter and displays i
   assert.match(f.panels.at(-1) ?? "", /立项预期与采纳核对/);
   assert.match(f.panels.at(-1) ?? "", /采纳结论：终止止损（实测误报率 24% 触发止损线，归档实验结论）/);
   const archived = load(p.id, true);
-  assert.equal(archived.status, "已完成");
+  assert.equal(archived.status, "completed");
   assert.equal(archived.charter?.verdict, "drop");
   assert.equal(archived.charter?.verdictNote, "实测误报率 24% 触发止损线，归档实验结论");
 });
@@ -592,14 +592,14 @@ test("set_goal clears stale checkpoint questions so design save and request_desi
   assert.match(f.toolResults[2].result.content[0].text, /plan_record\(action: "request_design"/);
   assert.equal(f.toolResults[3].isError, false, JSON.stringify(f.toolResults[3]));
   assert.equal(load(p.id).questions.length, 0);
-  assert.equal(load(p.id).status, "技术方案待确认");
+  assert.equal(load(p.id).status, "design_pending");
 });
 
 test("accept with verdict=iterate supports archiving and starting next iteration plan seamlessly", async (t) => {
   const f = await setupSession(t, { withWarp: false });
   const p = create("VXE 行身份影子核验 PoC", f.cwd, "local");
   p.originalGoal = "调研前沿浏览器 Agent 原语";
-  p.status = "待验收";
+  p.status = "acceptance_pending";
   p.milestones = [{ name: "完成影子配对评测", evidence: "44/44 通过，恢复 100%，误绑 0" }];
   p.autoReviewed = { execution: true };
   p.charter = { mode: "poc" };
@@ -631,13 +631,13 @@ test("accept with verdict=iterate supports archiving and starting next iteration
   assert.equal(f.toolResults[0].isError, false, JSON.stringify(f.toolResults[0]));
   assert.match(f.toolResults[0].result.content[0].text, /自动开启下一轮迭代规划/);
   const archived = load(p.id, true);
-  assert.equal(archived.status, "已完成");
+  assert.equal(archived.status, "completed");
   assert.equal(archived.charter?.verdict, "iterate");
 
   const active = list(false).filter((item) => item.cwd === f.cwd);
   assert.equal(active.length, 1);
   assert.notEqual(active[0].id, p.id);
-  assert.equal(active[0].status, "规划中");
+  assert.equal(active[0].status, "planning");
   assert.equal(active[0].originalGoal, "调研前沿浏览器 Agent 原语");
   assert.match(active[0].goal, /补齐固定列样本并验证真实点击派发/);
   assert.ok(active[0].decisions.some((d) => d.includes("承接上轮验收结论（继续迭代）")));
@@ -845,8 +845,8 @@ test("buildAdvisorBrief includes budget discipline, ledger extracts H3 & fallbac
       goal: "调研浏览器自动化",
       cwd: "/tmp/repo",
       updated: Date.now(),
-      depth: "标准",
-      status: "规划中",
+      depth: "standard",
+      status: "planning",
       decisions: [],
       questions: [],
       next: "",

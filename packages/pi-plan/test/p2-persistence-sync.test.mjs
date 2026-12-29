@@ -89,7 +89,7 @@ test("p2: syncChildCompletionToParent flows child decisions & verdict back to ac
   child1.questions = [];
   child1.decisions.push("鉴权层改用无状态 JWT + 短期吊销黑名单");
   child1.charter = { verdict: "adopt", verdictNote: "压测 P99 降低 35%" };
-  child1.status = "已完成";
+  child1.status = "completed";
   save(child1);
 
   assert.equal(syncChildCompletionToParent(child1), true);

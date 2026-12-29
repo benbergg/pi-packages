@@ -143,7 +143,7 @@ test("P0-1: resolveGovernancePolicy classifies L1 (PoC/light), L2 (standard), an
   assert.equal(resolveGovernancePolicy(sensitive).tier, "L3");
 
   const deep = create("深度重构", "/tmp/demo", "local");
-  deep.depth = "深度";
+  deep.depth = "deep";
   assert.equal(resolveGovernancePolicy(deep).tier, "L3");
 });
 
@@ -212,7 +212,7 @@ test("P0-3: normalizeReviewVerdict downgrades non-redline PoC blocking items and
 test("P0 end-to-end: CapabilityGrant deterministically enforces writeGlobs/forbiddenPaths/allowBash during execution", async (t) => {
   const f = await setupSession(t, { withWarp: false });
   const p = create("结构化权限守卫测试", f.cwd, "local");
-  p.status = "待执行";
+  p.status = "ready";
   p.milestones = [{ name: "M1：在 bench 内实现并验证" }];
   save(p);
   await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
@@ -269,7 +269,7 @@ test("P0 end-to-end: L1 PoC caps total auto-reviews at 1 and replan circuit brea
   const f = await setupSession(t, { withWarp: true });
   const p = create("PoC 评审上限与熔断测试", f.cwd, "local");
   p.charter = { mode: "poc" };
-  p.status = "实施计划待提交";
+  p.status = "plan_ready";
   p.governance = { autoReviewCount: 1, replanCount: 2, totalCostUsd: 9.5 };
   await localDocument(p, "design", "# PoC Design\n\n## 1. 目标\n\n验证 Marks\n");
   await localDocument(
@@ -303,7 +303,7 @@ test("P0 end-to-end: L1 PoC caps total auto-reviews at 1 and replan circuit brea
   await f.session.waitForIdle();
   assert.equal(f.panels.length, 1, "L1 PoC at 1 auto-review must skip second auto-review");
   assert.match(f.panels[0], /实施计划评审/);
-  assert.equal(load(p.id).status, "执行中");
+  assert.equal(load(p.id).status, "executing");
 
   // 2. Now replanCount=2 (>= L1 maxTotalReplans=2): calling replan triggers convergence circuit breaker panel!
   f.panels.length = 0;
@@ -329,5 +329,5 @@ test("P0 end-to-end: L1 PoC caps total auto-reviews at 1 and replan circuit brea
   assert.equal(f.panels.length, 1, "circuit breaker panel should appear");
   assert.match(f.panels[0], /治理预算与收敛熔断/);
   assert.match(f.toolResults[0].result.content[0].text, /已冻结当前方案/);
-  assert.equal(load(p.id).status, "执行中", "freezing must keep current plan status");
+  assert.equal(load(p.id).status, "executing", "freezing must keep current plan status");
 });

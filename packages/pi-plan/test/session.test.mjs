@@ -342,7 +342,7 @@ for (const order of ['push', 'unshift']) test(`派工范围仅在当前任务生
   await prompt('计划', [['plan_record', {...propose[1], lightweight:true}]]);
   answers.push('确认并执行');
   await prompt('授权', [['plan_record', {action:'request_execution', scope:'写入测试文件'}]]);
-  assert.equal(list()[0].status, '执行中');
+  assert.equal(list()[0].status, 'executing');
   assert.deepEqual((await assigned('shared','共享不扩权',[blocked,cmd])).map(x => x.error), [true,true]);
   assert.equal(readFileSync(join(cwd,'output.txt'),'utf8'), 'changed');
   assert.deepEqual((await assigned('worktree','本地执行',[write,cmd])).map(x => x.error), [false,false]);
@@ -387,7 +387,7 @@ test("待执行进度提示 F6，恢复旧提示后可取消或直接启动", as
   answers.push(true, "稍后评审");
   await prompt("提交", [["plan_document", {kind:"plan", direct:true, content: validPlan("本地验证")}], propose]);
   const p = list()[0];
-  save({...p, status:"待执行", next:"实施计划已确认，回复“开始执行”即可实施"});
+  save({...p, status:"ready", next:"实施计划已确认，回复“开始执行”即可实施"});
   await prompt(`/plan resume ${p.id}`);
   assert.match(widgets.at(-1), /F6 核对范围并执行/);
   assert.doesNotMatch(widgets.at(-1), /回复/);
@@ -415,7 +415,7 @@ for (const prefix of ["本轮仅审阅计划，不执行。", "本轮仅提交�
   const p = list()[0];
   const [invalid] = await prompt("核对", [["plan_record", {action:"request_execution", scope}]]);
   assert.equal(invalid.error, true);
-  save({...p, scope, collaboration:true, status:"执行中"});
+  save({...p, scope, collaboration:true, status:"executing"});
   await prompt(`/plan resume ${p.id}`);
   const count = panels.length;
   await pressF6();
@@ -447,7 +447,7 @@ for (const confirm of [true, false]) test(`仅替换执行范围，保留验证�
   assert.equal(panels.length, count + 1);
   assert.doesNotMatch(panels.at(-1), /模型费用/);
   const after = list()[0];
-  assert.equal(after.status, confirm ? "执行中" : "待执行");
+  assert.equal(after.status, confirm ? "executing" : "ready");
   assert.equal(after.scope, confirm ? request.scope : undefined);
   assert.deepEqual(after.documents, before.documents);
   assert.deepEqual(after.milestones, before.milestones);
@@ -464,12 +464,12 @@ test("正式计划缺范围时拒绝提交，历史无范围计划执行前仍�
   assert.equal(res[1].error, true);
   assert.match(res[1].text, /必须提供 scope/);
   const p = list()[0];
-  save({...p, status:"待执行", milestones:[{name:"补验"}], scope:undefined});
+  save({...p, status:"ready", milestones:[{name:"补验"}], scope:undefined});
   await prompt(`/plan resume ${p.id}`);
   await pressF6();
   const out = await prompt("检查", [write]);
   assert.equal(out[0].error, true);
-  assert.equal(list()[0].status, "待执行");
+  assert.equal(list()[0].status, "ready");
   answers.push("确认并执行");
   const approved = await prompt("补充范围", [["plan_record", {action:"request_execution", scope:"本地写入测试文件"}], write]);
   assert.deepEqual(approved.map(r => r.error), [false, false]);
@@ -486,7 +486,7 @@ test("隔离联调：方案反馈、修订、授权、补验、合并归档", as
   assert.match(feedback[1].text, /先说明路径/);
   answers.push(true, "确认方案并编写实施计划");
   await prompt("调整", [doc("design", "# 说明路径"), ask]);
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
   await prompt("计划", [guidePlan, doc("plan", validPlan("初版"))]);
   const path = list()[0].documents.plan;
   answers.push(false);
@@ -502,7 +502,7 @@ test("隔离联调：方案反馈、修订、授权、补验、合并归档", as
   assert.deepEqual(attempted.map(r=>r.error), [false,false,false]);
   assert.equal(list()[0].scope, "仅测试文件");
   await prompt("原范围", [rec({action:"verify",index:1,evidence:"待回读",outcome:"unverified"})]);
-  assert.equal(list()[0].status,"执行中");
+  assert.equal(list()[0].status,"executing");
   const [observed] = await prompt("读取", [["read", {path:"output.txt"}]]);
   assert.match(observed.text,/changed/);
   await prompt("补验", [doc("research","## 目录\n路径"),doc("report","## 结果\n通过"),rec({action:"verify",index:1,evidence:observed.text})]);
@@ -537,7 +537,7 @@ test("方案自由输入同文不是审批", async t => {
     answers.push({ text });
     const [reply] = await prompt("查看", [["plan_record", { action: "request_design", scope: "交互" }]]);
     assert.ok(reply.text.includes(text));
-    assert.equal(list()[0].status, "技术方案待确认");
+    assert.equal(list()[0].status, "design_pending");
   }
 });
 
@@ -547,9 +547,12 @@ test("增补保留未知项，用户接受遗留不改变技术结果", async t 
   const rec = args => ["plan_record", args];
   await prompt("提交", [rec({ action: "propose", lightweight: true, scope: "本地验证", milestones: ["菜单", "重启", "分支"] })]);
   await prompt("开始执行", [rec({ action: "verify", results: [{index: 1, evidence: "可以看到"}, {index: 2, evidence: "未询问", outcome: "unverified"}, {index: 3, evidence: "仅看到两个目录", outcome: "failed"}] }), rec({action: "replan"})]);
-  await prompt("补丁", [rec({action: "propose", lightweight: true, scope: "补丁验证", milestones: ["补丁"], affected: [], impactReason:'单独新增补丁，原三项观察不变'})]);
+  assert.equal(list()[0].status, 'plan_drafting');
+  await prompt('补充计划', [['plan_document', {kind:'plan', content:validPlan('补丁验证', ['补丁'])}]]);
+  const [patch] = await prompt("补丁", [rec({action: "propose", scope: "补丁验证", milestones: ["补丁"], affected: [], impactReason:'单独新增补丁，原三项观察不变'})]);
+  assert.equal(patch.error, false, patch.text);
   await prompt("按计划执行", [rec({action: "verify", index: 1, evidence: "补丁通过"})]);
-  assert.equal(list()[0].status, "执行中");
+  assert.equal(list()[0].status, "executing");
   answers.push("接受以上遗留并结项（不计为通过）");
   await prompt("核对", [rec({action: "accept", gapNotes:{重启:'重启结果未知，待询问',分支:'目录不齐，补全后复查'}})]);
   const archived = list(true)[0];
@@ -582,7 +585,7 @@ for (const mode of ["dialog", "command", "input"]) test(`阶段压缩：${mode} 
   assert.equal(out.at(-4).error, true);
   const planning = s.sessionManager.getBranch().findLast(e => e.message?.role === "user");
   assert.match(JSON.stringify(planning.message.content), /propose 必须提供 scope/);
-  assert.equal(list()[0].status, "待确认");
+  assert.equal(list()[0].status, "approval_pending");
   order.length = 0;
   if (dialog) answers.push("确认并执行");
   const execute = ["plan_record", { action: "request_execution", scope: "仅写入测试文件" }];
@@ -645,6 +648,78 @@ for (const mode of ["cancel", "error", "new-input", "switch"]) test(`阶段压�
   }
 });
 
+const simple = { action:'propose', lightweight:true, scope:'只改本地按钮文案', validation:'打开设置并检查按钮' };
+test('简案一次确认、复用目标验收，换 L3 范围先撤权', async t => {
+  const {prompt, answers, panels} = await fixture(t);
+  await prompt('/plan 修改按钮文案');
+  answers.push('确认并执行');
+  const out = await prompt('提交', [['plan_record', simple], write]);
+  assert.deepEqual(out.map(r=>r.error), [false,false], JSON.stringify(out));
+  assert.match(out[0].text, /index:1/);
+  assert.equal(panels.filter(p=>p.includes(simple.validation)).length,1);
+  const p = list()[0];
+  assert.deepEqual(p.documents, {});
+  assert.deepEqual(p.milestones.map(m=>m.name), [p.goal]);
+  const blocked = await prompt('换范围', [['plan_record', {action:'request_execution', replaceScope:true, scope:'预算调用', grantSpec:{externalPolicy:'budgeted'}}], write]);
+  assert.match(blocked[0].text, /L3/);
+  assert.deepEqual(blocked.map(r=>r.error),[true,true]);
+  answers.push('确认并执行');
+  const resumed = await prompt('恢复',[['plan_record',{action:'request_execution',scope:simple.scope}], ['plan_record',{action:'verify',index:1,evidence:'文案已核对'}]]);
+  assert.deepEqual(resumed.map(r=>r.error),[false,false]);
+  answers.push('验收并结项并应用以上变更');
+  await prompt('验收',[['plan_record',{action:'accept'}]]);
+  assert.equal(list(true)[0].milestones[0].evidence,'文案已核对');
+});
+
+test('简案缺验证和旧清单恢复申请 L3 均不能执行', async t => {
+  const {prompt, panels} = await fixture(t);
+  await prompt('/plan 修改按钮');
+  const results = await prompt('检查', [
+    ['plan_record',{...simple, validation:''}],
+    ['plan_record',{action:'propose',lightweight:true,milestones:['验证']}],
+    ['plan_record',{action:'request_execution',scope:'外部调用',grantSpec:{externalPolicy:'budgeted'}}], write]);
+  assert.deepEqual(results.map(r=>r.error),[true,false,true,true]);
+  assert.match(results[2].text,/L3/);
+  assert.ok(!panels.some(p=>p.includes('外部调用')));
+});
+
+test('旧简案的 L3 范围在 F6、命令和自然语言确认时均不授权', async t => {
+  const {prompt, pressF6, notes, panels} = await fixture(t);
+  await prompt('/plan 旧清单');
+  const p = list()[0];
+  save({...p, status:'approval_pending', milestones:[{name:'检查'}], scope:'外发', grantSpec:{externalPolicy:'budgeted'}});
+  await prompt('/plan resume ' + p.id);
+  await pressF6();
+  await prompt('/plan execute');
+  await prompt('按计划执行');
+  assert.ok(notes.filter(n=>n.includes('L3 范围')).length >= 3, JSON.stringify(notes));
+  assert.ok(!panels.some(panel=>panel.includes('确认计划并执行')));
+  assert.equal((await prompt('检查权限',[write]))[0].error,true);
+  assert.equal(list()[0].status,'approval_pending');
+});
+
+test('独立计划无需跳过设计确认，步骤重议仍写计划', async t => {
+  const {prompt, answers, panels} = await fixture(t);
+  await prompt('/plan 成熟功能');
+  const doc = ['plan_document',{kind:'plan',standalone:true,content:validPlan()}];
+  answers.push('确认计划并执行');
+  const out = await prompt('开发',[doc,propose,write]);
+  assert.deepEqual(out.map(r=>r.error),[false,false,false],JSON.stringify(out));
+  assert.ok(!panels.some(p=>p.includes('直接编写实施计划')));
+  assert.equal(list()[0].documents.design,undefined);
+  await prompt('调整步骤',[['plan_record',{action:'replan',target:'plan'}]]);
+  assert.equal(list()[0].status,'plan_drafting');
+  assert.equal((await prompt('重新简写',[doc]))[0].error,true);
+});
+
+test('设计待审不能改走简案或独立计划', async t => {
+  const {prompt} = await fixture(t);
+  await prompt('/plan 变更权限');
+  const out = await prompt('核对', [['plan_document',{kind:'design',content:'# 权限设计'}],['plan_record',simple],['plan_document',{kind:'plan',standalone:true,content:validPlan()}],write]);
+  assert.deepEqual(out.map(r=>r.error),[false,true,true,true]);
+  assert.equal(list()[0].status,'design_pending');
+});
+
 const propose = [
   "plan_record",
   { action: "propose", scope: "写入本地测试文件并验证，不外发", milestones: ["运行验证"] },
@@ -659,13 +734,15 @@ test("执行确认：先提交，取消不授权，确认后同轮实施，等�
     answers.push(answer);
     const out = await prompt("确认", [request, request, write]);
     assert.deepEqual(out.map((r) => r.error), [false, true, true]);
-    assert.equal(list()[0].status, "待确认");
+    assert.equal(list()[0].status, answer === '调整方案' ? 'planning' : 'approval_pending');
   }
+  assert.equal(list()[0].scope, undefined);
+  await prompt('调整后提交', [['plan_record', {action:'propose', lightweight:true, milestones:['运行验证']}]]);
   answers.push("确认并执行");
   const out = await prompt("请核对范围", [request, write, ["plan_record", { action: "checkpoint", next: "等待环境就绪" }]]);
   assert.deepEqual(out.map((r) => r.error), [false, false, false], JSON.stringify(out));
   assert.equal(readFileSync(join(cwd, "output.txt"), "utf8"), "changed");
-  assert.equal(list()[0].status, "执行中");
+  assert.equal(list()[0].status, "executing");
   assert.equal((await prompt("环境已就绪", [write]))[0].error, false);
   await prompt("/plan resume " + list()[0].id);
   assert.equal((await prompt("好的", [write]))[0].error, true);
@@ -686,11 +763,11 @@ test("确认设计只开放计划编写，暂缓计划评审不开放执行，�
   answers.push("暂不执行");
   const checked = await prompt("核对里程碑", [["plan_record", { action: "request_execution", scope: "迁移测试数据" }], write]);
   assert.deepEqual(checked.map((r) => r.error), [false, true]);
-  assert.equal(list()[0].status, "待确认");
+  assert.equal(list()[0].status, "approval_pending");
   answers.push("确认并执行");
   const started = await prompt("批准执行", [["plan_record", { action: "request_execution", scope: "迁移测试数据" }], write]);
   assert.deepEqual(started.map((r) => r.error), [false, false]);
-  assert.equal(list()[0].status, "执行中");
+  assert.equal(list()[0].status, "executing");
 });
 
 test("doctor：区分命令、工具报错与权限拦截，不记录原文或改变授权", async (t) => {
@@ -732,7 +809,7 @@ test("日志目录不可写时提示一次，不中断规划", async (t) => {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "logs"), "occupied");
   await prompt("/plan 验证日志不可写",  [["plan_record", { ...propose[1], lightweight: true }]]);
-  assert.equal(list()[0].status, "待确认");
+  assert.equal(list()[0].status, "approval_pending");
   assert.equal(notes.filter(n => n.includes("诊断日志写入失败")).length, 1);
 });
 
@@ -746,17 +823,20 @@ test("阶段职责：按阶段裁剪指令，同一目标和决定贯穿设计�
   await prompt("/plan 导出兼容旧编码");
   const p = { ...list()[0], decisions: ["旧编码保留原值"] };
   const planning = instructions(p, false);
-  const deepPlanning = instructions({ ...p, depth: "深度" }, false);
-  const drafting = instructions({ ...p, status: "实施计划编写中" }, false);
-  const deepDrafting = instructions({ ...p, status: "实施计划编写中", depth: "深度" }, false);
-  const executing = instructions({ ...p, status: "执行中" }, true);
-  const accepting = instructions({ ...p, status: "待验收" }, false);
+  const deepPlanning = instructions({ ...p, depth: "deep" }, false);
+  const drafting = instructions({ ...p, status: "plan_drafting" }, false);
+  const deepDrafting = instructions({ ...p, status: "plan_drafting", depth: "deep" }, false);
+  const executing = instructions({ ...p, status: "executing" }, true);
+  const accepting = instructions({ ...p, status: "acceptance_pending" }, false);
   for (const text of [planning, deepPlanning, drafting, deepDrafting, executing, accepting]) {
     assert.match(text, /导出兼容旧编码/);
     assert.match(text, /旧编码保留原值/);
   }
   assert.match(planning, /有明确选项用 plan_record ask/);
-  assert.ok(planning.includes(designReview));
+  assert.ok(!planning.includes(designReview));
+  assert.ok(deepPlanning.includes(designReview));
+  assert.match(planning, /lightweight:true.*validation/);
+  assert.match(planning, /standalone:true/);
   assert.ok(!planning.includes(planReview));
   assert.doesNotMatch(planning, /确认计划并执行/);
   assert.match(deepPlanning, /多方案对比取舍/);
@@ -801,10 +881,10 @@ test("request_design 与 propose 弹窗均可触发独立评审且不提前推�
   assert.match(requests[0].systemPrompt, /阻断级问题（Blocking）/);
   assert.match(out[1].text, /独立评审结果（尚未确认方案，不编写实施计划）/);
   assert.match(out[1].text, /缺少回滚边界/);
-  assert.equal(list()[0].status, "技术方案待确认");
+  assert.equal(list()[0].status, "design_pending");
 
   await prompt("确认方案");
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
   answers.push("独立评审计划");
   const planOut = await prompt("提交计划", [
     guidePlan,
@@ -818,7 +898,7 @@ test("request_design 与 propose 弹窗均可触发独立评审且不提前推�
   assert.ok(requests[1].systemPrompt.includes(designReview));
   assert.ok(requests[1].systemPrompt.includes(planReview));
   assert.match(planOut[2].text, /独立评审结果（尚未确认计划，保持只读，不授权执行）/);
-  assert.equal(list()[0].status, "待确认");
+  assert.equal(list()[0].status, "approval_pending");
 });
 test("工程指南：从包目录按需读取，不写入规划正文或接受任意路径", async (t) => {
   const { s, prompt } = await fixture(t);
@@ -889,7 +969,7 @@ test("方案和计划分开确认；拒绝跳过、跨会话改稿后不能沿�
   assert.equal(list()[0].documents.plan, undefined);
   first.answers.push("确认技术方案并编写实施计划");
   await first.prompt("/plan", [guidePlan, plan, propose]);
-  assert.equal(list()[0].status, "待确认");
+  assert.equal(list()[0].status, "approval_pending");
   await first.prompt("/plan approve");
   const second = await fixture(t, false, first.tmp);
   await second.prompt("/plan resume " + list()[0].id);
@@ -900,12 +980,12 @@ test("方案和计划分开确认；拒绝跳过、跨会话改稿后不能沿�
     ["plan_record", { ...propose[1], lightweight: true }],
   ]);
   assert.deepEqual(changed.map((r) => r.error), [false, true]);
-  assert.equal(list()[0].status, "技术方案待确认");
+  assert.equal(list()[0].status, "design_pending");
   await second.prompt("开始开发");
   assert.match(second.notes.at(-1), /确认技术方案/);
   assert.equal((await second.prompt("继续", [write]))[0].error, true);
   await second.prompt("/plan approve", [propose]);
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
 });
 
 test("规划模式：读、保存、隔离写权限、恢复及验收", async (t) => {
@@ -954,23 +1034,23 @@ test("规划模式：读、保存、隔离写权限、恢复及验收", async (t
     readFileSync(list()[0].documents.design, "utf8"),
     /依据[\s\S]+新值/,
   );
-  assert.equal(list()[0].status, "技术方案待确认");
+  assert.equal(list()[0].status, "design_pending");
   const plan = ["plan_document", { kind: "plan", content: validPlan("实施路径") }];
   const blocked = await prompt("1A、2B", [plan, propose, write]);
   assert.deepEqual(blocked.map((r) => r.error), [true, true, true]);
   assert.equal(list()[0].documents.plan, undefined);
   await prompt("/plan execute");
-  assert.equal(list()[0].status, "技术方案待确认");
+  assert.equal(list()[0].status, "design_pending");
   await prompt("/plan pause");
   await prompt("/plan resume " + a.id);
   const drafting = await prompt("/plan approve", [propose, write, guidePlan, plan, propose]);
   assert.deepEqual(drafting.map((r) => r.error), [true, true, false, false, false], JSON.stringify(drafting));
-  assert.equal(list()[0].status, "待确认");
+  assert.equal(list()[0].status, "approval_pending");
   const ids = list().map((p) => p.id);
   await prompt("/plan execute 开始核验");
   assert.match(notes.at(-1), /请单独发送 \/plan execute/);
   assert.deepEqual(list().map((p) => p.id), ids);
-  assert.equal(list()[0].status, "待确认");
+  assert.equal(list()[0].status, "approval_pending");
   for (const [msg, source] of [
     ["同意", "interactive"],
     ["先不要开始开发", "interactive"],
@@ -979,7 +1059,7 @@ test("规划模式：读、保存、隔离写权限、恢复及验收", async (t
   ])
     assert.equal((await prompt(msg, [write], { source }))[0].error, true);
   await prompt("/plan approve");
-  assert.equal(list()[0].status, "执行中");
+  assert.equal(list()[0].status, "executing");
   assert.equal((await prompt("继续写入", [write]))[0].error, false);
   assert.equal(readFileSync(join(cwd, "output.txt"), "utf8"), "changed");
   await s.navigateTree(branch);
@@ -999,7 +1079,7 @@ test("规划模式：读、保存、隔离写权限、恢复及验收", async (t
   );
   answers.push("验收并结项并应用以上变更");
   await prompt("/plan done", [["plan_record", { action: "accept" }]]);
-  assert.equal(list(true)[0].status, "已完成");  assert.match(readFileSync(list(true)[0].documents.design, "utf8"), /新值/);
+  assert.equal(list(true)[0].status, "completed");  assert.match(readFileSync(list(true)[0].documents.design, "utf8"), /新值/);
   assert.equal(list().length, 0);
 });
 test("对话确认设计只推进当前方案，不授权执行", async (t) => {
@@ -1007,10 +1087,10 @@ test("对话确认设计只推进当前方案，不授权执行", async (t) => {
   await prompt("/plan 调整导出", [["plan_document", { kind: "design", content: "# 设计" }]]);
   for (const text of ["同意", "确认方案？", "确认方案，但先改范围", "不确认设计"]) await prompt(text);
   await prompt("确认设计", [], { source: "extension" });
-  assert.equal(list()[0].status, "技术方案待确认");
+  assert.equal(list()[0].status, "design_pending");
   const result = await prompt("确认方案", [write, guidePlan, ["plan_document", { kind: "plan", content: validPlan("实施") }], propose]);
   assert.deepEqual(result.map((r) => r.error), [true, false, false, false]);
-  assert.equal(list()[0].status, "待确认");
+  assert.equal(list()[0].status, "approval_pending");
 });
 
 test(
@@ -1027,13 +1107,13 @@ test(
     assert.deepEqual(list(), [original]);
     await prompt("仅新数据", [["plan_record", { action: "checkpoint", questions: [] }]]);
     await prompt("/plan approve\n确认设计");
-    assert.equal(list()[0].status, "实施计划编写中");
+    assert.equal(list()[0].status, "plan_drafting");
     await prompt("更新范围", [["plan_document", { kind: "design", section: "范围", content: "新数据" }]]);
     await prompt("确认设计", [guidePlan, ["plan_document", { kind: "plan", content: validPlan("实施") }], propose]);
     assert.equal(list().length, 1);
     const p = list()[0];
     assert.equal(p.id, original.id);
-    assert.equal(p.status, "待确认");
+    assert.equal(p.status, "approval_pending");
     for (const kind of ["design", "plan"]) {
       assert.ok(p.documents[kind].startsWith(`workspace/active/${original.taskId}/`));
       assert.ok(existsSync(join(root, p.documents[kind])));
@@ -1065,7 +1145,7 @@ for (const separate of [true, false]) test(
     assert.equal(p.id, id);
     assert.equal(p.goal, goal);
     assert.equal(p.taskId, taskId);
-    assert.equal(p.status, "待确认");
+    assert.equal(p.status, "approval_pending");
     const path = separate ? `workspace/active/${taskId}/预发验证计划.md` : original.details.docPath;
     assert.equal(p.documents.plan, path);
     assert.match(readFileSync(join(root, path), "utf8"), /先灰度/);
@@ -1159,7 +1239,7 @@ test(
       ["plan_wiki", { action: "pick" }],
     ]);
     assert.equal(picked[0].error, false, JSON.stringify(picked));
-    assert.equal(list()[0].status, "技术方案待确认");
+    assert.equal(list()[0].status, "design_pending");
     const update = await prompt("/plan approve", [
       guidePlan,
       ["plan_document", { kind: "plan", content: validPlan("B 的计划") }],
@@ -1192,7 +1272,7 @@ test(
       assert.ok(scope.text.includes(choice ?? "已取消范围选择"), scope.text);
       assert.match(retry.text, /本轮已询问/);
       assert.equal(list()[0].taskId, b.taskId);
-      assert.equal(list()[0].status, "已完成");
+      assert.equal(list()[0].status, "completed");
       assert.equal(bound(), a.taskId);
     }
     answers.push(true);
@@ -1379,7 +1459,7 @@ test("记录接口：verify 批量与 decisionsAppend 去重", async (t) => {
   ]);
   assert.equal(checked[0].error, false, checked[0].text);
   const p = list()[0];
-  assert.equal(p.status, "待验收");
+  assert.equal(p.status, "acceptance_pending");
   assert.deepEqual(p.milestones.map((m) => m.evidence), ["核对现有字段", "读取 output.txt"]);
   assert.match(p.next, /plan_record accept/);
   const mixed = await prompt("互斥与非执行中", [
@@ -1409,7 +1489,7 @@ async function multiPlanFixture(t) {
   assert.match(docs.plan,/A--B-/);
   await f.prompt(`/plan 基于 workspace/active/${taskId} 调整规则`);
   const p=list()[0];
-  Object.assign(p,{taskId,documents:{design:docs.design,plan:docs.plan_2},status:'待验收',hasExecuted:true,scope:'列表',designVersion:1,planDesignVersion:1,milestones:[{name:'列表',evidence:'旧断言通过'},{name:'导出',evidence:'导出通过'}]});
+  Object.assign(p,{taskId,documents:{design:docs.design,plan:docs.plan_2},status:'acceptance_pending',hasExecuted:true,scope:'列表',designVersion:1,planDesignVersion:1,milestones:[{name:'列表',evidence:'旧断言通过'},{name:'导出',evidence:'导出通过'}]});
   save(p);
   await f.prompt(`/plan resume ${p.id}`);
   const rec=args=>['plan_record',args];
@@ -1433,7 +1513,7 @@ test('正式设计重议不得漏登记或漏写独立 Wiki 测试计划', async
   const complete = await f.prompt('同步测试计划',[revise('plan_2'),submit]);
   assert.ok(complete.every(r => !r.error),JSON.stringify(complete));
   assert.equal(list()[0].planDesignVersion,2);
-  assert.equal(list()[0].status,'待确认');
+  assert.equal(list()[0].status,'approval_pending');
 });
 
 test('Wiki 多文档按文件核销，断点恢复不沿用提前结果', async t => {
@@ -1457,7 +1537,7 @@ test('Wiki 多文档按文件核销，断点恢复不沿用提前结果', async 
   f.answers.push('确认并执行');
   const result=await f.prompt('复验',[rec({action:'request_execution',scope:'列表'}),rec({action:'verify',index:1,evidence:'新断言通过'})]);
   assert.ok(result.every(r=>!r.error), JSON.stringify(result));
-  assert.equal(list()[0].status,'待验收');
+  assert.equal(list()[0].status,'acceptance_pending');
 });
 
 test('本地批量同步中断不宣称成功，恢复后按最新断言复验', async t => {
@@ -1466,7 +1546,7 @@ test('本地批量同步中断不宣称成功，恢复后按最新断言复验',
   const p = list()[0];
   const {localDocument} = await import('../src/state.ts');
   await localDocument(p, 'plan', '# 计划\n## 范围\n旧范围\n## 断言\n旧断言');
-  Object.assign(p,{status:'待执行',scope:'仅列表',milestones:[{name:'列表',evidence:'历史'}]});
+  Object.assign(p,{status:'ready',scope:'仅列表',milestones:[{name:'列表',evidence:'历史'}]});
   save(p);
   await f.prompt(`/plan resume ${p.id}`);
   const path = p.documents.plan;
@@ -1537,7 +1617,7 @@ test('旧版重开观察、批量重复序号和显式遗留',async t=>{
   const f=await fixture(t);
   await f.prompt('/plan 旧记录');
   const p=list()[0];
-  Object.assign(p,{status:'执行中',scope:'仅复验',milestones:[{name:'列表',outcome:'unverified',observation:'旧结果通过'},{name:'导出',evidence:'保持通过'}]});
+  Object.assign(p,{status:'executing',scope:'仅复验',milestones:[{name:'列表',outcome:'unverified',observation:'旧结果通过'},{name:'导出',evidence:'保持通过'}]});
   save(p);
   await f.prompt(`/plan resume ${p.id}`);
   const rec=args=>['plan_record',args];
@@ -1548,7 +1628,7 @@ test('旧版重开观察、批量重复序号和显式遗留',async t=>{
   assert.match(rows[2].text,/重复/);
   assert.equal(list()[0].milestones[0].observation,'旧结果通过');
   await f.prompt('恢复',[rec({action:'verify',index:1,evidence:'新结果'})]);
-  assert.equal(list()[0].status,'待验收');
+  assert.equal(list()[0].status,'acceptance_pending');
   f.answers.push('回到执行模式补充验证');
   await f.prompt('补验',[accept]);
   await f.prompt('未验证',[rec({action:'verify',index:1,outcome:'unverified',evidence:'环境中断'})]);
@@ -1563,7 +1643,7 @@ for (const route of ['反馈','补验']) for (const confirm of [true,false]) tes
   const f = await fixture(t);
   await f.prompt('/plan 授权恢复');
   const p = list()[0];
-  Object.assign(p,{status:'待验收',scope:'仅改 output.txt',grantSpec:{writeGlobs:['output.txt']},hasExecuted:true,milestones:[{name:'列表',evidence:'原结果'}]});
+  Object.assign(p,{status:'acceptance_pending',scope:'仅改 output.txt',grantSpec:{writeGlobs:['output.txt']},hasExecuted:true,milestones:[{name:'列表',evidence:'原结果'}]});
   save(p);
   await f.prompt(`/plan resume ${p.id}`);
   if (route === '反馈') f.answers.push('提出修改意见并补修',{text:'空态未更新'});
@@ -1584,7 +1664,7 @@ for (const method of ['F6','approve','request_execution','auto']) test(`全通�
   const f=await fixture(t);
   await f.prompt('/plan 计划顺序');
   const p=list()[0];
-  Object.assign(p,{status:'实施计划待提交',revised:true,hasExecuted:true,milestones:[{name:'列表',evidence:'原结果'}]});
+  Object.assign(p,{status:'plan_ready',revised:true,hasExecuted:true,milestones:[{name:'列表',evidence:'原结果'}]});
   save(p);
   await f.prompt(`/plan resume ${p.id}`);
   f.answers.push(method==='auto'?'确认计划并执行':'稍后评审');
@@ -1593,7 +1673,7 @@ for (const method of ['F6','approve','request_execution','auto']) test(`全通�
   if(method==='F6'){ f.answers.push('确认计划并执行'); await f.pressF6(); }
   if(method==='approve') await f.prompt('/plan approve');
   if(method==='request_execution'){f.answers.push('确认并执行');await f.prompt('确认',[['plan_record',{action:method,scope:'仅列表'}]]);}
-  assert.equal(list()[0].status,'待验收');
+  assert.equal(list()[0].status,'acceptance_pending');
   assert.equal(list()[0].milestones[0].evidence,'原结果');
   assert.equal((await f.prompt('检查权限',[write]))[0].error,true);
 });
@@ -1610,30 +1690,30 @@ test("待验收结项：accept 回退执行与暂不结项", async (t) => {
     ["plan_record", { action: "verify", index: 1, evidence: "核对 output.txt" }],
   ]);
   assert.deepEqual(run.map((r) => r.error), [false, false], JSON.stringify(run));
-  assert.equal(list()[0].status, "待验收");
+  assert.equal(list()[0].status, "acceptance_pending");
   answers.push("暂不结项");
   const deferred = await prompt("验收", [["plan_record", { action: "accept" }], write]);
   assert.equal(deferred[0].error, false, deferred[0].text);
   assert.match(deferred[0].text, /保持待验收只读/);
   assert.equal(deferred[1].error, true);
-  assert.equal(list()[0].status, "待验收");
+  assert.equal(list()[0].status, "acceptance_pending");
   const before = list()[0];
   answers.push("回到执行模式补充验证");
   const back = await prompt("验收", [["plan_record", { action: "accept" }], write]);
   assert.equal(back[0].error, false, back[0].text);
   assert.equal(back[1].error, false, JSON.stringify(back[1]));
   const after = list()[0];
-  assert.equal(after.status, "执行中");
+  assert.equal(after.status, "executing");
   assert.deepEqual(after.decisions, before.decisions);
   assert.deepEqual(after.milestones, before.milestones);
   await prompt("补证", [["plan_record", { action: "verify", index: 1, evidence: "复核 output.txt 为 changed" }]]);
-  assert.equal(list()[0].status, "待验收");
+  assert.equal(list()[0].status, "acceptance_pending");
   answers.push("验收并结项并应用以上变更");
   const sealed = await prompt("验收归档", [["plan_record", { action: "accept" }]]);
   assert.equal(sealed[0].error, false, sealed[0].text);
   assert.match(sealed[0].text, /归档本地规划/);
   assert.equal(list().length, 0);
-  assert.equal(list(true)[0].status, "已完成");
+  assert.equal(list(true)[0].status, "completed");
 });
 
 test("/plan new 剥离前缀与无参动作拒绝尾参", async (t) => {
@@ -1644,7 +1724,7 @@ test("/plan new 剥离前缀与无参动作拒绝尾参", async (t) => {
   await prompt("/plan new done");
   assert.equal(list().length, 2);
   assert.equal(list()[0].goal, "done");
-  assert.notEqual(list()[0].status, "已完成");
+  assert.notEqual(list()[0].status, "completed");
   answers.push({ text: "空标题目标" });
   await prompt("/plan new");
   assert.equal(list().length, 3);
@@ -1675,8 +1755,9 @@ async function readyToAccept(t, goal) {
     ],
   ]);
   assert.deepEqual(docs.map((d) => d.error), [false, false, false], JSON.stringify(docs));
+  answers.push('稍后评审');
   await prompt("提交里程碑", [
-    ["plan_record", { action: "propose", lightweight: true, milestones: ["改动"] }],
+    ["plan_record", { action: "propose", scope:'仅修改临时 Wiki 任务', milestones: ["改动"] }],
   ]);
   answers.push("确认并执行");
   const run = await prompt("核对范围", [
@@ -1685,7 +1766,7 @@ async function readyToAccept(t, goal) {
   ]);
   assert.deepEqual(run.map((r) => r.error), [false, false], JSON.stringify(run));
   const p = list()[0];
-  assert.equal(p.status, "待验收");
+  assert.equal(p.status, "acceptance_pending");
   assert.ok(p.taskId);
   const [preview] = await prompt("预览", [["wiki_task_close_preview", { taskId: p.taskId }]]);
   assert.equal(preview.error, false, preview.text);
@@ -1739,7 +1820,7 @@ test('Git 采集超限时相同归档坐标不自动放行',async t=>{
   f.answers.push(false);
   const [refused]=await f.prompt('实际归档',[['wiki_task_close_apply',{taskId:f.taskId,actions:f.actions}]]);
   assert.match(refused.text,/基线变化或不可比/);
-  assert.equal(list()[0].status,'待验收');
+  assert.equal(list()[0].status,'acceptance_pending');
 });
 
 for (const changed of [false,true]) test(`归档前交付变化，坐标变化=${changed}`,async t=>{
@@ -1752,7 +1833,7 @@ for (const changed of [false,true]) test(`归档前交付变化，坐标变化=$
   if(changed) f.answers.push(true);
   const [blocked]=await f.prompt('续办',[['wiki_task_close_apply',{taskId:f.taskId,actions:changed?[]:f.actions}]]);
   assert.match(blocked.text,/交付基线变化/);
-  assert.equal(list()[0].status,'待验收');
+  assert.equal(list()[0].status,'acceptance_pending');
   assert.equal((await f.prompt('只读',[write]))[0].error,true);
 });
 
@@ -1771,7 +1852,7 @@ test(
     assert.equal(out[1].error, true);
     assert.match(out[1].text, /重新预览/);
     assert.equal(list().length, 1);
-    assert.equal(list()[0].status, "已完成");
+    assert.equal(list()[0].status, "completed");
     answers.push(true);
     const retried = await prompt("重新预览后确认", [
       ["plan_wiki", { action: "preview" }],
@@ -1813,7 +1894,7 @@ test("同轮连贯：澄清后提审、独立评审后重提审、确认设计�
   ]);
   assert.deepEqual(out.map((r) => r.error), [false, false, false, false, false, false, false, false, false], JSON.stringify(out));
   assert.match(panels.at(-1), /实施计划评审/);
-  assert.equal(list()[0].status, "执行中");
+  assert.equal(list()[0].status, "executing");
 });
 
 test("全阶段 F6 快捷推进：技术方案待确认、待确认与恢复后的待继续均可一键续接", async (t) => {
@@ -1823,14 +1904,14 @@ test("全阶段 F6 快捷推进：技术方案待确认、待确认与恢复后�
   assert.match(widgets.at(-1), /F6 确认技术方案/);
   answers.push("确认方案并编写实施计划");
   await pressF6();
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
   answers.push("稍后评审");
   await prompt("提交计划", [guidePlan, ["plan_document", { kind: "plan", content: validPlan("计划") }], propose]);
-  assert.equal(list()[0].status, "待确认");
+  assert.equal(list()[0].status, "approval_pending");
   assert.match(widgets.at(-1), /F6 评审实施计划/);
   answers.push("确认计划并执行");
   await pressF6();
-  assert.equal(list()[0].status, "执行中");
+  assert.equal(list()[0].status, "executing");
   await prompt(`/plan resume ${list()[0].id}`);
   assert.match(widgets.at(-1), /F6 核对范围并继续执行/);
   assert.equal((await prompt("未授权", [write]))[0].error, true);
@@ -1848,7 +1929,7 @@ test("纯调研任务无里程碑可通过 plan_record accept 验收归档", asy
   assert.equal(res.error, false, res.text);
   assert.match(panels.at(-1), /纯调研结项/);
   assert.equal(list().length, 0);
-  assert.equal(list(true)[0].status, "已完成");
+  assert.equal(list(true)[0].status, "completed");
 });
 
 test("带附注的自然语言确认通过弹窗推进，不静默授权", async (t) => {
@@ -1857,13 +1938,13 @@ test("带附注的自然语言确认通过弹窗推进，不静默授权", async
   await prompt("保存设计", [["plan_document", { kind: "design", content: "# 方案" }]]);
   answers.push("仅作为反馈，暂不确认方案");
   await prompt("确认方案，但第3点先不做");
-  assert.equal(list()[0].status, "技术方案待确认");
+  assert.equal(list()[0].status, "design_pending");
   answers.push("确认方案并附带说明继续");
   await prompt("确认方案，但第3点先不做");
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
   answers.push("稍后评审");
   await prompt("提交计划", [guidePlan, ["plan_document", { kind: "plan", content: validPlan("计划") }], propose]);
-  assert.equal(list()[0].status, "待确认");
+  assert.equal(list()[0].status, "approval_pending");
   answers.push("仅作为消息，暂不授权");
   const blocked = await prompt("按计划执行，先做第一步", [write]);
   assert.equal(blocked[0].error, true);
@@ -1883,7 +1964,7 @@ test("plan_document 保存 design 传 scope 可一步拉起确认，且关闭阶
   answers.push("确认方案并编写实施计划");
   const [res] = await prompt("保存并提审", [["plan_document", { kind: "design", content: "# 设计", scope: "一步确认测试" }]]);
   assert.equal(res.error, false, res.text);
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
   assert.equal(compacted.length, 0);
 });
 
@@ -1900,7 +1981,7 @@ test("审核不通过带意见修订后可同轮直接再审并通过进入下�
   ]);
   assert.deepEqual(designOut.map((r) => r.error), [false, false, false, false], JSON.stringify(designOut));
   assert.match(designOut[1].text, /补充回滚策略/);
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
 
   // Plan review: choose 提出修改意见 -> input feedback -> revise plan (no redundant overwrite confirm) -> re-propose -> approve & execute
   answers.push("提出修改意见", { text: "拆分为两步验证" }, "确认计划并执行");
@@ -1914,7 +1995,7 @@ test("审核不通过带意见修订后可同轮直接再审并通过进入下�
   ]);
   assert.deepEqual(planOut.map((r) => r.error), [false, false, false, false, false, false], JSON.stringify(planOut));
   assert.match(planOut[2].text, /拆分为两步验证/);
-  assert.equal(list()[0].status, "执行中");
+  assert.equal(list()[0].status, "executing");
 });
 
 test("执行遇阻 replan 默认仅回退实施计划不重审设计，target=design 才退回设计", async (t) => {
@@ -1928,7 +2009,7 @@ test("执行遇阻 replan 默认仅回退实施计划不重审设计，target=de
     ["plan_document", { kind: "plan", content: validPlan("实施计划") }],
     propose,
   ]);
-  assert.equal(list()[0].status, "执行中");
+  assert.equal(list()[0].status, "executing");
 
   // Default replan (target=plan): returns to 实施计划编写中, does NOT require re-approving design
   const planRev = await prompt("执行遇阻局部修订", [
@@ -1936,7 +2017,7 @@ test("执行遇阻 replan 默认仅回退实施计划不重审设计，target=de
     write,
   ]);
   assert.deepEqual(planRev.map((r) => r.error), [false, true]);
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
 
   answers.push("确认计划并执行");
   const resumed = await prompt("修订计划并重审", [
@@ -1945,7 +2026,7 @@ test("执行遇阻 replan 默认仅回退实施计划不重审设计，target=de
     write,
   ]);
   assert.deepEqual(resumed.map((r) => r.error), [false, false, false], JSON.stringify(resumed));
-  assert.equal(list()[0].status, "执行中");
+  assert.equal(list()[0].status, "executing");
 
   // target=design: returns to 规划中, blocks plan/propose until design is re-confirmed
   const designRev = await prompt("架构变更", [
@@ -1953,7 +2034,7 @@ test("执行遇阻 replan 默认仅回退实施计划不重审设计，target=de
     propose,
   ]);
   assert.deepEqual(designRev.map((r) => r.error), [false, true]);
-  assert.equal(list()[0].status, "规划中");
+  assert.equal(list()[0].status, "planning");
 });
 
 test("replaceScope 切换执行范围不重复触发阶段压缩", async (t) => {
@@ -2047,7 +2128,7 @@ test("人工审核闭环：审核不通过持久化记录并强制退回修订�
   assert.equal(r1[1].error, false);
   assert.match(r1[1].text, /第 1 轮审核未通过/);
   let saved = list()[0];
-  assert.equal(saved.status, "规划中");
+  assert.equal(saved.status, "planning");
   assert.equal(saved.pendingRevision, "design");
   assert.equal(saved.reviews?.length, 1);
   assert.deepEqual(
@@ -2061,7 +2142,7 @@ test("人工审核闭环：审核不通过持久化记录并强制退回修订�
     ["plan_record", { action: "request_design", scope: "试图直接再审" }],
   ]);
   assert.equal(blockedDesign[1].error, true);
-  assert.equal(list()[0].status, "规划中");
+  assert.equal(list()[0].status, "planning");
 
   // 3. Revise design -> round 2 approve -> enters 实施计划编写中 with 2 design reviews (no redundant overwrite confirm during pendingRevision)
   answers.push("确认方案并编写实施计划");
@@ -2071,7 +2152,7 @@ test("人工审核闭环：审核不通过持久化记录并强制退回修订�
   ]);
   assert.deepEqual(r2.map((x) => x.error), [false, false], JSON.stringify(r2));
   saved = list()[0];
-  assert.equal(saved.status, "实施计划编写中");
+  assert.equal(saved.status, "plan_drafting");
   assert.equal(saved.pendingRevision, undefined);
   assert.equal(saved.reviews?.filter((r) => r.stage === "design").length, 2);
   assert.equal(saved.reviews?.at(-1)?.verdict, "approved");
@@ -2086,7 +2167,7 @@ test("人工审核闭环：审核不通过持久化记录并强制退回修订�
   assert.equal(p1[2].error, false);
   assert.match(p1[2].text, /第 1 轮审核未通过/);
   saved = list()[0];
-  assert.equal(saved.status, "实施计划编写中");
+  assert.equal(saved.status, "plan_drafting");
   assert.equal(saved.pendingRevision, "plan");
   assert.equal(saved.scope, undefined);
   assert.equal(saved.reviews?.at(-1)?.stage, "plan");
@@ -2096,7 +2177,7 @@ test("人工审核闭环：审核不通过持久化记录并强制退回修订�
   // 5. Before revising plan, re-propose must fail
   const blockedPlan = await prompt("未改计划直接重提", [propose]);
   assert.equal(blockedPlan[0].error, true);
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
 
   // 6. Revise plan -> round 2 approve -> enters 执行中 (no redundant overwrite confirm during pendingRevision)
   answers.push("确认计划并执行");
@@ -2107,7 +2188,7 @@ test("人工审核闭环：审核不通过持久化记录并强制退回修订�
   ]);
   assert.deepEqual(p2.map((x) => x.error), [false, false, false], JSON.stringify(p2));
   saved = list()[0];
-  assert.equal(saved.status, "执行中");
+  assert.equal(saved.status, "executing");
   assert.equal(saved.pendingRevision, undefined);
   assert.equal(saved.reviews?.filter((r) => r.stage === "plan").length, 2);
   assert.equal(saved.reviews?.at(-1)?.verdict, "approved");
@@ -2208,7 +2289,7 @@ test("/plan 后直接换行或制表符输入多行需求时仍正确激活规�
   );
   assert.equal(list().length, 1);
   assert.match(list()[0].goal, /^# 目标：体验罗盘旧角色权限退役/);
-  assert.equal(list()[0].status, "规划中");
+  assert.equal(list()[0].status, "planning");
   assert.ok(s.getActiveToolNames().includes("plan_document"));
   assert.ok(s.getActiveToolNames().includes("plan_record"));
   assert.equal(blockedWrite.error, true);
@@ -2241,7 +2322,7 @@ test("审核驳回后重置提问配额且整稿重写免冗余确认", async (t
   ]);
   assert.deepEqual(out.map((r) => r.error), Array(7).fill(false), JSON.stringify(out));
   assert.ok(!panels.some((p) => p.includes("替换整篇文档？")), panels.join("\n---\n"));
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
   assert.ok(list()[0].decisions.includes("Dubbo 模式下记录存哪里？：新建轻量记录表（推荐）"));
 });
 
@@ -2323,7 +2404,7 @@ test("执行中 replan(target=design) 保留 hasExecuted，重新确认设计与
     ["plan_record", { action: "propose", milestones: ["Task 1"], affected: ["Task 1"], scope: "恢复执行 Task 1" }],
   ]);
   assert.deepEqual(replanRes.map((r) => r.error), [false, false], JSON.stringify(replanRes));
-  assert.equal(list()[0].status, "执行中");
+  assert.equal(list()[0].status, "executing");
   assert.equal(compacts, 2, "re-authorizing plan after replan(design) must not trigger compaction again");
 });
 
@@ -2383,7 +2464,7 @@ test("propose 支持 dropMilestones 显式废弃或改名替换旧里程碑，�
     ["plan_record", { action: "verify", index: 2, evidence: "当前 Chrome 验证通过" }],
   ]);
   assert.equal(done[0].error, false, done[0].text);
-  assert.equal(list()[0].status, "待验收");
+  assert.equal(list()[0].status, "acceptance_pending");
 });
 
 test("执行态与计划态提示词包含四级变更分流、原地排障约束与能力边界 scope 要求", () => {
@@ -2392,8 +2473,8 @@ test("执行态与计划态提示词包含四级变更分流、原地排障约�
     goal: "测试执行期变更引导",
     cwd: "/tmp",
     updated: Date.now(),
-    depth: "自动",
-    status: "执行中",
+    depth: "auto",
+    status: "executing",
     decisions: [],
     questions: [],
     next: "",
@@ -2406,7 +2487,7 @@ test("执行态与计划态提示词包含四级变更分流、原地排障约�
   assert.match(execText, /无需调用 request_execution\(replaceScope:true\) 或 replan/);
   assert.match(execText, /dropMilestones/);
 
-  const planDraft = { ...execPlan, status: "实施计划编写中" };
+  const planDraft = { ...execPlan, status: "plan_drafting" };
   const planText = instructions(planDraft, false);
   assert.match(planText, /目录\/能力与风险红线边界/);
   assert.match(planText, /dropMilestones/);

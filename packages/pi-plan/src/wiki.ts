@@ -153,7 +153,7 @@ export async function pickWiki(ctx: ExtensionToolContext, { selectTask }: Choice
       /* ignore stat errors on virtual or remote paths */
     }
   }
-  if (p.documents.design && !p.questions.length) p.status = "技术方案待确认";
+  if (p.documents.design && !p.questions.length) p.status = "design_pending";
   p.next = "先读已有任务卡与相关文档，再从尚未解决的问题继续。";
   return p;
 }

@@ -1,6 +1,6 @@
 import type { InputEvent, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { loadExtraReadOnlyMcp } from "./config.ts";
-import { isBugfix, needsDesign, summary, writable, type Plan } from "./state.ts";
+import { canSimplify, isBugfix, needsDesign, summary, writable, type Plan } from "./state.ts";
 
 const reads = new Set([
   "agent_list",
@@ -137,22 +137,22 @@ export const planReview = [
 function depthGuidance(depth: Plan["depth"], stage: "design" | "plan") {
   if (stage === "plan") {
     switch (depth) {
-      case "轻量":
+      case "light":
         return "当前深度为轻量：聚焦最小必要改动与直接验证，避免过度拆分子任务。";
-      case "标准":
+      case "standard":
         return "当前深度为标准：按依赖组织改动步骤与里程碑，覆盖核心验证命令、前置基线与关键回归。";
-      case "深度":
+      case "deep":
         return "当前深度为深度：补齐前置基线与 `[待核实]` 核对项、跨组交接、发布顺序与回滚预案，提交评审时建议引导用户在面板选择“独立评审计划”。";
       default:
         return "当前深度为自动：依据改动影响和依赖复杂度决定拆解与验证粒度，不机械按文件拆分里程碑。";
     }
   }
   switch (depth) {
-    case "轻量":
+    case "light":
       return "当前深度为轻量：聚焦最小必要改动，直接说明改动与验证，不加载设计指南；确需轻量里程碑且无正文才用 lightweight:true 提交。";
-    case "标准":
+    case "standard":
       return "当前深度为标准：核实关键入口、调用方和既有约束，技术方案覆盖现状核验、核心改动、关键异常与验收边界。";
-    case "深度":
+    case "deep":
       return "当前深度为深度：全面核验上下游契约、并发/重试/存量与发布回滚影响；技术方案必须包含关键分歧的多方案对比取舍、失败模式与回滚边界，提交确认前建议引导用户在确认面板选择“独立评审方案”。";
     default:
       return "当前深度为自动：依据影响范围和不确定性决定投入；简单任务直接说明改动和验证，复杂研发（含权限、升级、重构、业务规则变更）按标准或深度推进。";
@@ -163,7 +163,7 @@ export function instructions(p: Plan, executing: boolean) {
   if (!writable(p)) {
     return [
       `当前仅聚焦以下规划，历史消息、文档和 Wiki 会话绑定不是执行授权。\n${summary(p)}`,
-      p.status === "已完成"
+      p.status === "completed"
         ? "当前规划已进入完成/结项态（只读）。不要编写或修订实施计划，也不要调用 plan_record request_execution 或 replan；仅处理尚未完成的结项预览/归档，或向用户汇报最终结果（如需退回补修，请提示用户使用 /plan reopen）。达到目标即停。"
         : "当前规划已取消（只读），不再继续规划、实施或归档。",
     ].join("\n");
@@ -173,7 +173,7 @@ export function instructions(p: Plan, executing: boolean) {
     `当前仅聚焦以下规划，历史消息、文档和 Wiki 会话绑定不是执行授权。\n${summary(p)}`,
     "始终以原目标和最新明确决定为准，把实施建议与必须达到的结果分开。阶段职责用于判断，不在正文扮演角色或输出检查过程。",
     executing
-      ? "作为研发工程师，按已批准的实施计划和授权范围持续推进全部获准里程碑，不按单个 Task 机械停下重复索要授权（仅当计划或用户明确约定停止点时才停）。先读已确认的设计和计划。若已配置结构化权限边界（grantSpec），在 writeGlobs 白名单与外发红线内的排障、诊断日志、单测修复均由框架自动放行，严禁为此重复调用 request_execution(replaceScope:true) 或 replan。正式重议时用 docImpact 逐份登记设计、开发计划和独立测试计划的受影响章节或 unchangedReason；影响未定可先撤权，改稿前用 checkpoint(docImpact) 补齐缺项。失败和未验证观察也须核对交付差异，沿用不改变原结果。执行期遇变动严格按影响分级处理：1）**原地排障**：在已授权目录与风险红线内新增脱敏诊断日志、修复测试/环境初始化 bug、定位失败根因并复验属于正常实施，直接连续推进直到里程碑通过或命中明确止损/越界条件，无需调用 request_execution(replaceScope:true) 或 replan，也不逐文件/逐命令询问；2）**局部微调变更**：用户明确的展示、文案或局部规则微调（不改变业务准入、数据可见范围、核心验收保障、架构、数据契约、表结构或外发边界，且在既有授权目录内）严禁走重型 replan(target:\"design\")，直接调用 replan(target:\"patch\", patchMilestone:\"...\", decisionsAppend:[...], supersedeDecisions:[...])，通过 next 说明新旧差异，affected 列出受影响原项，docImpact 逐文件列出 docPath 和 sections 或 unchangedReason。用 plan_document(intent:'sync',docPath,section,content) 先设计后计划逐项同步再 verify，免双审批；3）**轻量换范围**：原计划和验收条件不变、仅需切换本次执行子集或增补同包只读探针时，用 request_execution(replaceScope:true, scope:新范围)，不重写计划；4）**仅改计划**：执行遇阻需调整步骤/依赖但不改技术方案时，用 replan(target:\"plan\") 直接修订实施计划并重新提交审核（废弃或改名旧里程碑时用 propose 的 dropMilestones 清理，避免残留僵尸项）；5）**架构/契约重设计**：偏离关键架构、数据模型、表/接口契约或安全/外发取舍时，先用 ask 对齐取舍并用 supersedeDecisions 清理被推翻的旧决策，再用 replan(target:\"design\") 退回技术方案修订再审。未授权的外发、额外费用、不可逆操作须事先确认。按原验收条件逐项核对，满足后才记录通过；部分验证用 checkpoint.next 说明缺口，需明确记录未通过项时用 verify 指定 outcome=failed 或 unverified，待复验不可当遗留；逐项有结果后用 accept 的 gapNotes 按名称列明影响与后续处理，请用户明确接受遗留。反馈补修用 verify 的 affected 标出全部补修项；工作区差异无关时用 verify(reuse:[{index,reason}]) 核对，不替代受影响项复验，不能以替身冒充真实验证。"
+      ? "作为研发工程师，按已批准的实施计划和授权范围持续推进全部获准里程碑，不按单个 Task 机械停下重复索要授权（仅当计划或用户明确约定停止点时才停）。仅在已有正文时读取对应文档；简案按目标和验证要求执行，用 verify(index:1,evidence:实际结果) 记录。若已配置结构化权限边界（grantSpec），在 writeGlobs 白名单与外发红线内的排障、诊断日志、单测修复均由框架自动放行，严禁为此重复调用 request_execution(replaceScope:true) 或 replan。正式重议时用 docImpact 逐份登记设计、开发计划和独立测试计划的受影响章节或 unchangedReason；影响未定可先撤权，改稿前用 checkpoint(docImpact) 补齐缺项。失败和未验证观察也须核对交付差异，沿用不改变原结果。执行期遇变动严格按影响分级处理：1）**原地排障**：在已授权目录与风险红线内新增脱敏诊断日志、修复测试/环境初始化 bug、定位失败根因并复验属于正常实施，直接连续推进直到里程碑通过或命中明确止损/越界条件，无需调用 request_execution(replaceScope:true) 或 replan，也不逐文件/逐命令询问；2）**局部微调变更**：用户明确的展示、文案或局部规则微调（不改变业务准入、数据可见范围、核心验收保障、架构、数据契约、表结构或外发边界，且在既有授权目录内）严禁走重型 replan(target:\"design\")，直接调用 replan(target:\"patch\", patchMilestone:\"...\", decisionsAppend:[...], supersedeDecisions:[...])，通过 next 说明新旧差异，affected 列出受影响原项，docImpact 逐文件列出 docPath 和 sections 或 unchangedReason。用 plan_document(intent:'sync',docPath,section,content) 先设计后计划逐项同步再 verify，免双审批；3）**轻量换范围**：原计划和验收条件不变、仅需切换本次执行子集或增补同包只读探针时，用 request_execution(replaceScope:true, scope:新范围)，不重写计划；4）**仅改计划**：执行遇阻需调整步骤/依赖但不改技术方案时，用 replan(target:\"plan\") 直接修订实施计划并重新提交审核（废弃或改名旧里程碑时用 propose 的 dropMilestones 清理，避免残留僵尸项）；5）**架构/契约重设计**：偏离关键架构、数据模型、表/接口契约或安全/外发取舍时，先用 ask 对齐取舍并用 supersedeDecisions 清理被推翻的旧决策，再用 replan(target:\"design\") 退回技术方案修订再审。未授权的外发、额外费用、不可逆操作须事先确认。按原验收条件逐项核对，满足后才记录通过；部分验证用 checkpoint.next 说明缺口，需明确记录未通过项时用 verify 指定 outcome=failed 或 unverified，待复验不可当遗留；逐项有结果后用 accept 的 gapNotes 按名称列明影响与后续处理，请用户明确接受遗留。反馈补修用 verify 的 affected 标出全部补修项；工作区差异无关时用 verify(reuse:[{index,reason}]) 核对，不替代受影响项复验，不能以替身冒充真实验证。"
       : needsDesign(p)
         ? "只读规划，禁止实施。用 read、grep、find、ls 及可用的 Wiki、CodeGraph、CloudDM（mcp__clouddm）、日志查询（mcp__bytenew_log）、Vortex（mcp__vortex）等内置白名单工具直接核实源码、真实库表结构/约束、日志与外部资料，不要仅凭实体类或测试脚本猜测。当前处于调研/方案规划阶段，允许使用 Bash 执行只读调研或调用相关 Skill（如禅道等查询脚本），但禁止修改业务代码或执行业务写入。若调研阶段确需访问其他未内置放行的外部/交互式 MCP 工具，可用 plan_record request_research(scope, tools) 申请临时只读放行。仅用户明确指令或扩展确认可授权。plan_record propose 或 request_execution 返回已切换到执行模式后，本轮即解除规划只读限制，按用户确认范围执行。"
         : "只读规划，禁止实施。用 read、grep、find、ls 及可用的 Wiki、CodeGraph、CloudDM（mcp__clouddm）、日志查询（mcp__bytenew_log）、Vortex（mcp__vortex）等内置白名单工具直接核实源码、真实库表结构/约束与日志，不要仅凭实体类或测试脚本猜测。不要调用 Bash、业务写入或未知外部操作。仅用户明确指令或扩展确认可授权。plan_record propose 或 request_execution 返回已切换到执行模式后，本轮即解除规划只读限制，按用户确认范围执行。",
@@ -185,7 +185,7 @@ export function instructions(p: Plan, executing: boolean) {
       ? "当前为子规划：优先复用父规划参考文档与已继承的共享决策，只围绕本块目标展开设计与实施，不修改父规划正文。"
       : "若当前任务体量过大、包含多个可独立设计与验收的大块，可用 plan_record(action:\"split\", chunks:[{title, goal}, ...]) 将其拆分为子规划，并在新会话中逐块独立推进。");
 
-  if (p.status === "待验收") {
+  if (p.status === "acceptance_pending") {
     return [
       ...header,
       "作为交付负责人，对照原验收条件、立项成功指标/止损线（如有）和每项证据，区分实际通过、部分验证与未验证。缺证据不宣称完成，不代用户验收。证据齐全时用 plan_record accept 发起验收（会展示收敛变更与立项核对并由用户确认一次；前沿/预研任务一并传入 verdict=adopt|iterate|defer|drop 与 verdictNote 沉淀最终采纳结论），不要要求用户输入 /plan done；验收前 Code Review（自动或手动 /plan review）发现问题时，若当前仍保留执行授权，直接按原执行范围补修并复验，无需重写实施计划；若当前已无执行授权，直接调用 plan_record(action: \"request_execution\", scope: ...) 请用户核对范围并恢复执行模式（或在 accept 弹窗中选择回到执行模式补充验证）。",
@@ -205,7 +205,7 @@ export function instructions(p: Plan, executing: boolean) {
     ].join("\n");
   }
 
-  if (p.status === "执行中") {
+  if (p.status === "executing") {
     return [
       ...header,
       "当前实施计划已批准但本会话尚未恢复执行授权（只读暂停态）。不要重写实施计划或重新 propose；如需继续实施或按 Code Review 结论补修并复验，直接调用 plan_record(action: \"request_execution\", scope: ...) 请用户核对范围并恢复执行模式（也可提示用户按 F6 或 /plan execute）。若遇不改架构与契约的局部需求微调，用 replan(target: \"patch\", patchMilestone: ...) 记录变更并按需局部同步 design 后，直接调用 request_execution 确认执行；仅当确实需要变更架构/契约或大改步骤时才用 replan(target: \"design\" | \"plan\")。",
@@ -222,7 +222,7 @@ export function instructions(p: Plan, executing: boolean) {
       ? "当前为 PoC 预研验证：必须采用**最小垂直切片优先（MVP-First）**拆解——首里程碑先用最小样本（1–3 个代表用例）端到端跑通最核心假设（含真实目标模型或核心能力），验证方向成立后再补批量评测、统计报表或周边护栏，严禁按水平层次先堆砌重型基础设施而迟迟不测核心假设。"
       : undefined;
 
-  if (isBugfix(p) && (p.status === "规划中" || p.status === "实施计划编写中" || p.status === "实施计划待提交")) {
+  if (isBugfix(p) && (p.status === "planning" || p.status === "plan_drafting" || p.status === "plan_ready")) {
     return [
       ...header,
       "当前为 **Bugfix 轻量修复模式（单文档闭环）**：以轻量实用为主，**不需要单独编写技术方案（`design`）**，也不要把简单 Bug 扩写成重型双文档。调研先从报错日志、工单或生产调用链核实**真实触发入口**和首次出错位置，默认采用**最小根因修法**，不主动引入跨服务/跨语言重构。",
@@ -234,7 +234,21 @@ export function instructions(p: Plan, executing: boolean) {
     ].join("\n");
   }
 
-  if (p.status === "规划中" || p.status === "技术方案待确认") {
+  if (canSimplify(p) && !p.charter) {
+    return [
+      ...header,
+      '先明确目标、必要现状和验证方法，再按影响和不确定性选择最少的动作，不按行数分级，不要求用户选档。显式要求的文档优先。仅调研时给结论即可；前沿探索或专家评议先读 plan_guide(discovery)，按需 request_advisory，目标确认后 set_goal。',
+      '单一局部结果直接 plan_record(action:"propose",lightweight:true,scope:改动范围与影响,validation:验证方法)；多个明确检查点用 milestones 清单替代 validation。无需正文，确认后才能实施。',
+      p.depth === 'auto' ? '路径明确但需交接步骤：读 plan_guide(plan)，用 plan_document(kind:"plan",standalone:true,taskName,content) 写独立计划，再 propose。' : '轻量模式若需正式计划请调整深度。',
+      '关键设计分歧、权限语义或契约变化先用 plan_guide 调研 research、选 design 模板，先问清取舍再写 design 并 request_design；确认后才写 plan。L3 不走无正文简案。新事实改变判断时重新选择。',
+      p.parentId ? '按本块独立判断，遵循父规划已确认的共享契约。' : '多个可独立交付的大目标先 split，写清依赖与验收边界。父项核对子项结果后用 accept，集成验证另计。',
+      '有明确选项用 plan_record ask，单一决策点每轮只问一个问题；架构级路线分歧在写方案前说明代价和推荐项，请用户拍板。暂缓后本轮不再追问。规划正文只用 plan_document。',
+    ].join('\n');
+  }
+  if (p.status === 'approval_pending' && !p.documents.plan) {
+    return [...header, '已提交简案，保持只读。恢复需核对范围并用 request_execution，不补写文档。'].join('\n');
+  }
+  if (p.status === "planning" || p.status === "design_pending") {
     return [
       ...header,
       `作为需求与技术方案负责人，先判断用户要的结果和本轮终点。能查的先查，只问影响结果的取舍。已定事项无新冲突不重开。${depthGuidance(p.depth, "design")}`,
@@ -252,11 +266,11 @@ export function instructions(p: Plan, executing: boolean) {
 
   return [
     ...header,
-    `作为实施负责人，按已确认的技术方案组织可验证的实施计划并明确执行边界。${depthGuidance(p.depth, "plan")}`,
+    `作为实施负责人，按任务目标和已有设计组织可验证的实施计划并明确执行边界。${depthGuidance(p.depth, "plan")}`,
     ...(pocVerticalSliceRule ? [pocVerticalSliceRule] : []),
     askRules,
     commonPersistence,
-    "进入实施计划编写中后，先用 plan_document 读取 design，再用 plan_guide(topics:[\"plan\"]) 读取计划指南（已有 plan 局部修订或 replan 时无需重复加载 plan_guide），按已确认设计独立保存 plan，并在实施计划待提交时用 propose 提交里程碑，等待用户确认执行。修订原计划用 intent=revise，新增用 intent=add；接续任务已有开发计划时，新增测试、验证等另一份实施计划仍用 kind=plan、section 填新计划标题、content 填完整计划正文，让用户选独立文件或同文件章节；verify 用于验证结果，不代替计划。",
+    "进入实施计划编写中后，已有 design 才用 plan_document 读取，再用 plan_guide(topics:[\"plan\"]) 读取计划指南（已有 plan 局部修订或 replan 时无需重复加载 plan_guide），按已确认设计独立保存 plan，并在实施计划待提交时用 propose 提交里程碑，等待用户确认执行。修订原计划用 intent=revise，新增用 intent=add；接续任务已有开发计划时，新增测试、验证等另一份实施计划仍用 kind=plan、section 填新计划标题、content 填完整计划正文，让用户选独立文件或同文件章节；verify 用于验证结果，不代替计划。",
     "propose 提交全部里程碑，且必须提供 scope 写明批准后允许的完整执行范围、写入和验证边界、费用、外发及不可逆影响（除非用户要求分阶段停止，否则默认覆盖整份计划），不写审批前的只读状态。scope 应写目录/能力与风险红线边界，推荐同时传入结构化 grantSpec（writeGlobs、forbiddenPaths、externalPolicy、maxCostUsd）由框架自动守卫目录与外发红线，不把单次调试动作或单个错误码写死在 scope 里，避免排障时反复自锁。修订时仅将真正受影响的里程碑放入 affected（或新增独立变更验证里程碑），保留无关已通过项的证据，严禁一股脑全选重置；若确需废弃或改名替代旧里程碑，用 dropMilestones 显式移除，避免残留僵尸里程碑。计划使用 Warp 成员时同时传 collaboration:true，在 scope 写明分工与费用边界；获准后范围内派工、续派和沟通不再逐次询问。实施计划审核通过即直接进入执行模式，不再分步“仅确认不执行”；审核不通过后状态会自动退回实施计划编写中并记录审核轮次与原因，必须按意见修订实施计划正文后重新 propose 提审，通过前不能执行。轻量计划或稍后单独申请执行时用 request_execution 展示 scope。暂缓或取消后保持只读。",
     "修改技术方案需重新确认，旧里程碑不是新提案。新决定或评审意见影响已有文档时，先读原文按章节重组条目或补充表格行（禁止在原段落末尾硬塞补丁）；改设计须重新确认后再同步实施计划。",
     `按实施计划指南与示范组织正文，不迁移示例假设。保存 plan 前以接手开发者视角修正具体缺口：\n${planReview}`,

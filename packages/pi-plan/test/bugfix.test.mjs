@@ -125,7 +125,7 @@ function mockTurns(session, turns) {
 test("bugfix workflow defaults to L1 轻量修复, concise policy, and escalates cleanly on depth/sensitive upgrade", () => {
   const p = create("修复禅道bug#85435 回评容量误判", "/tmp/demo", "local", { workflow: "bugfix" });
   assert.equal(isBugfix(p), true);
-  assert.equal(p.depth, "轻量");
+  assert.equal(p.depth, "light");
   const gov = resolveGovernancePolicy(p);
   assert.equal(gov.tier, "L1");
   assert.equal(gov.label, "L1 轻量修复");
@@ -139,7 +139,7 @@ test("bugfix workflow defaults to L1 轻量修复, concise policy, and escalates
   assert.doesNotMatch(prompt, /按指南的方法、模板和示范独立推导设计/);
 
   // Upgrading depth to 标准 escalates to L2
-  p.depth = "标准";
+  p.depth = "standard";
   assert.equal(resolveGovernancePolicy(p).tier, "L2");
 });
 
@@ -255,7 +255,7 @@ test("/plan fix runs single-doc bugfix lifecycle: bugfix guide -> direct plan_do
   const active = list();
   assert.equal(active.length, 1);
   assert.equal(active[0].workflow, "bugfix");
-  assert.equal(active[0].status, "执行中");
+  assert.equal(active[0].status, "executing");
   assert.equal(active[0].documents.design, undefined);
   assert.ok(active[0].documents.plan);
 
@@ -265,7 +265,7 @@ test("/plan fix runs single-doc bugfix lifecycle: bugfix guide -> direct plan_do
   await session.waitForIdle();
   const replanRes = toolResults.find((r) => r.id === "c4");
   assert.equal(replanRes?.isError, false);
-  assert.equal(list()[0].status, "实施计划编写中");
+  assert.equal(list()[0].status, "plan_drafting");
 });
 
 test("/plan new detects bug-like goal and offers 1-click switch to 轻量 Bugfix", async (t) => {
@@ -282,5 +282,5 @@ test("/plan new detects bug-like goal and offers 1-click switch to 轻量 Bugfix
   const active = list();
   assert.equal(active.length, 1);
   assert.equal(active[0].workflow, "bugfix");
-  assert.equal(active[0].depth, "轻量");
+  assert.equal(active[0].depth, "light");
 });

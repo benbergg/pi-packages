@@ -8,7 +8,7 @@ import { designReview, planReview } from "./policy.ts";
 export async function review(pi: ExtensionAPI, ctx: ExtensionToolContext, p: Plan) {
   const model = ctx.model;
   if (!model) throw new Error("没有可用于独立评审的模型");
-  const includePlan = !!p.documents.plan && !needsDesign(p) && p.status !== "实施计划编写中";
+  const includePlan = !!p.documents.plan && !needsDesign(p) && p.status !== "plan_drafting";
   const materials = [summary(p)];
   for (const [key, path] of Object.entries(p.documents)) {
     if (key !== "design" && key !== "research" && !(key === "plan" && includePlan)) continue;
