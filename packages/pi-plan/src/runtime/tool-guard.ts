@@ -4,7 +4,7 @@ import type { Choices } from "../choice.ts";
 import { logEvent } from "../diagnostics.ts";
 import { checkWriteCapability } from "../governance.ts";
 import { checkArchive } from "./acceptance.ts";
-import { readOnly } from "../policy.ts";
+import { isExternalTool, readOnly, restrictedMcpCall } from "../policy.ts";
 import { create, needsDesign, save, writable, type Plan } from "../state.ts";
 import { coordinates, type WikiWriter } from "../wiki.ts";
 import type { PlanSessionState } from "./session-state.ts";
@@ -17,8 +17,8 @@ export function isResearchTool(name: string): boolean {
   return name === "mcp" || name.startsWith("mcp__") || name === "web_search" || name === "web_fetch";
 }
 
-export function allowsResearchTool(granted: Set<string>, name: string): boolean {
-  if (!isResearchTool(name)) return false;
+export function allowsResearchTool(granted: Set<string>, name: string, input?: ToolCallEvent["input"]): boolean {
+  if (!isResearchTool(name) || (input && restrictedMcpCall(name, input))) return false;
   if (granted.has(name)) return true;
   for (const tool of granted) {
     if (tool.startsWith("mcp__") && name.startsWith(`${tool}__`)) return true;
@@ -66,7 +66,7 @@ function guardManagedMember(
   if (
     assignment.mode &&
     assignment.allowedTools?.length &&
-    allowsResearchTool(new Set(assignment.allowedTools), name)
+    allowsResearchTool(new Set(assignment.allowedTools), name, e.input)
   ) {
     return { handled: true, decision: undefined };
   }
@@ -168,7 +168,7 @@ function guardAdvisory(
   }
   const name = e.toolName;
   const teamLabel = advisoryGrant.mode === "research" ? "前沿调研团" : "专家会诊";
-  if (allowsResearchTool(advisoryGrant.tools, name)) {
+  if (allowsResearchTool(advisoryGrant.tools, name, e.input)) {
     const pending = g.state.pendingAdvisoryMembers();
     if (pending.length > 0) {
       return {
@@ -269,7 +269,12 @@ export async function evaluateToolCall(
 
   if (!s.current) return guardUnfocused(e, ctx, g, deny);
   if (name === "ask_user_question") return;
+  const policy = s.executing && s.grant?.cwd === ctx.cwd ? s.grant.grantSpec?.externalPolicy : undefined;
+  if (policy === "none" && isExternalTool(name, ctx.cwd))
+    return deny(`越界拦截：当前授权外发策略为 none，禁止调用外部工具 ${name}，请另行确认外发授权`);
   if (g.writer.allows(e) || (PLAN_TOOLS as readonly string[]).includes(name) || readOnly(e, ctx.cwd)) return;
+  if (policy === "readonly" && isExternalTool(name, ctx.cwd))
+    return deny(`越界拦截：当前授权外发策略为 readonly，${name} 不属于只读调用`);
 
   const current = s.current;
   if (
@@ -320,7 +325,7 @@ export async function evaluateToolCall(
 
   const cwd = ctx.cwd;
   if (!s.executing && name === "bash" && needsDesign(current)) return;
-  if (!s.executing && s.researchGrant && s.researchGrant.cwd === cwd && allowsResearchTool(s.researchGrant.tools, name)) return;
+  if (!s.executing && s.researchGrant && s.researchGrant.cwd === cwd && allowsResearchTool(s.researchGrant.tools, name, e.input)) return;
 
   const advisoryResult = guardAdvisory(e, ctx, g, deny);
   if (advisoryResult.handled) return advisoryResult.decision;
@@ -355,8 +360,6 @@ export async function evaluateToolCall(
         if (violation) return deny(violation);
       } else if (name === "bash" && spec.allowBash === false) {
         return deny("越界拦截：当前授权未允许执行 Bash 命令，如需运行请先用 request_execution(replaceScope:true) 申请范围变更");
-      } else if (spec.externalPolicy === "none" && (name === "mcp" || name.startsWith("mcp__"))) {
-        return deny(`越界拦截：当前授权外发策略为 none，禁止调用外部工具 ${name}，请另行确认外发授权`);
       }
     }
     return;

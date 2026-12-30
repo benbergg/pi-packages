@@ -14,9 +14,6 @@ const reads = new Set([
   "wiki_list",
   "wiki_status",
   "wiki_task_list",
-  "mcp__clouddm",
-  "mcp__bytenew_log",
-  "mcp__vortex",
 ]);
 const readOnlyMcpServers = new Set(["clouddm", "bytenew-log", "vortex"]);
 const readOnlyMcpTools = new Set([
@@ -32,28 +29,12 @@ const readOnlyMcpTools = new Set([
   "list_hosts",
   "log_stats",
   "query_logs",
-  "vortex_act",
-  "vortex_browser",
   "vortex_debug_read",
-  "vortex_drag",
-  "vortex_evaluate",
   "vortex_extract",
-  "vortex_file_upload",
-  "vortex_fill",
-  "vortex_fill_form",
-  "vortex_history",
-  "vortex_mouse_click",
-  "vortex_mouse_drag",
   "vortex_navigate",
   "vortex_observe",
-  "vortex_press",
   "vortex_query",
-  "vortex_resize",
   "vortex_screenshot",
-  "vortex_sequence",
-  "vortex_storage",
-  "vortex_tab_close",
-  "vortex_tab_create",
   "vortex_tab_list",
   "vortex_wait_for",
 ]);
@@ -68,24 +49,38 @@ const queries = new Set([
   "impact",
   "affected",
 ]);
-const readOnlyMcpNamespaces = ["mcp__clouddm", "mcp__bytenew_log", "mcp__vortex"];
-function isBuiltInReadOnlyMcpTool(name: string): boolean {
-  return readOnlyMcpTools.has(name) || name.startsWith("vortex_");
+const builtInNamespaces = ["mcp__clouddm", "mcp__bytenew_log", "mcp__vortex"];
+export function isExternalTool(name: string, cwd: string) {
+  return name === "mcp" || name.startsWith("mcp__") || name.startsWith("vortex_") || name.startsWith("clouddm_") ||
+    name === "web_search" || name === "web_fetch" || readOnlyMcpTools.has(name) || loadExtraReadOnlyMcp(cwd).tools.has(name);
+}
+
+// 内置代理和网关管理动作不能通过临时工具授权扩大权限。
+export function restrictedMcpCall(name: string, input: Record<string, unknown>) {
+  if (name === "mcp") return Boolean(input.action || input.url || input.tool);
+  return builtInNamespaces.some(ns => name === ns || name.startsWith(`${ns}__`));
 }
 export function readOnly(e: ToolCallEvent, cwd?: string) {
   if (reads.has(e.toolName)) return true;
-  if (isBuiltInReadOnlyMcpTool(e.toolName)) return true;
-  if (readOnlyMcpNamespaces.some((ns) => e.toolName.startsWith(`${ns}__`))) return true;
+  if (readOnlyMcpTools.has(e.toolName)) return true;
+  for (const ns of builtInNamespaces) {
+    if (e.toolName === ns) {
+      const { tool }: Record<string, unknown> = e.input;
+      return tool === undefined || (typeof tool === "string" && readOnlyMcpTools.has(tool));
+    }
+    if (e.toolName.startsWith(`${ns}__`)) return readOnlyMcpTools.has(e.toolName.slice(ns.length + 2));
+  }
   if (e.toolName === "codegraph" && typeof e.input.action === "string" && queries.has(e.input.action)) return true;
   const extra = loadExtraReadOnlyMcp(cwd);
   if (extra.tools.has(e.toolName)) return true;
   if (extra.namespaces.some((ns) => e.toolName === ns || e.toolName.startsWith(`${ns}__`))) return true;
   if (e.toolName === "mcp") {
+    if (e.input.url) return false;
     if (e.input.action === "status") return true;
     if (!e.input.action) {
-      if (typeof e.input.tool === "string" && (isBuiltInReadOnlyMcpTool(e.input.tool) || extra.tools.has(e.input.tool))) return true;
+      if (typeof e.input.tool === "string" && (readOnlyMcpTools.has(e.input.tool) || extra.tools.has(e.input.tool))) return true;
       if (!e.input.tool && typeof e.input.server === "string" && (readOnlyMcpServers.has(e.input.server) || extra.servers.has(e.input.server))) return true;
-      if (!e.input.tool && typeof e.input.describe === "string" && (isBuiltInReadOnlyMcpTool(e.input.describe) || extra.tools.has(e.input.describe))) return true;
+      if (!e.input.tool && typeof e.input.describe === "string" && (readOnlyMcpTools.has(e.input.describe) || extra.tools.has(e.input.describe))) return true;
       if (!e.input.tool && typeof e.input.search === "string") return true;
     }
   }
@@ -237,7 +232,7 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
     askRules,
     commonPersistence,
     "进入实施计划编写中后，已有 design 才用 plan_document 读取，按已确认设计独立保存 plan，并在实施计划待提交时用 propose 提交里程碑，等待用户确认执行。修订原计划用 intent=revise，新增用 intent=add；接续任务已有开发计划时，新增测试、验证等另一份实施计划仍用 kind=plan、section 填新计划标题、content 填完整计划正文，让用户选独立文件或同文件章节；verify 用于验证结果，不代替计划。",
-    "propose 提交全部里程碑，且必须提供 scope 写明批准后允许的完整执行范围、写入和验证边界、费用、外发及不可逆影响（除非用户要求分阶段停止，否则默认覆盖整份计划），不写审批前的只读状态。scope 应写目录/能力与风险红线边界，推荐同时传入结构化 grantSpec（writeGlobs、forbiddenPaths、externalPolicy、maxCostUsd）由框架自动守卫目录与外发红线，不把单次调试动作或单个错误码写死在 scope 里，避免排障时反复自锁。修订时仅将真正受影响的里程碑放入 affected（或新增独立变更验证里程碑），保留无关已通过项的证据，严禁一股脑全选重置；逐项核销旧承诺：保留列入 milestones，重开列入 affected，取消或改名用 dropMilestones 并说明原因。协作传 collaboration:true，可用 memberTargets 指定成员交付；跨成员接口须列入 integrationMilestones，由主控独立 verify（tool_output 或 inspection），成员回报不算通过，在 scope 写明分工与费用边界；获准后范围内派工、续派和沟通不再逐次询问。实施计划审核通过即直接进入执行模式，不再分步“仅确认不执行”；审核不通过后状态会自动退回实施计划编写中并记录审核轮次与原因，必须按意见修订实施计划正文后重新 propose 提审，通过前不能执行。稍后单独申请执行时用 request_execution 展示 scope。暂缓或取消后保持只读。",
+    "propose 提交全部里程碑，且必须提供 scope 写明批准后允许的完整执行范围、写入和验证边界、费用、外发及不可逆影响（除非用户要求分阶段停止，否则默认覆盖整份计划），不写审批前的只读状态。scope 应写目录/能力与风险红线边界，推荐同时传入结构化 grantSpec（writeGlobs、forbiddenPaths、externalPolicy）限制文件与 MCP，maxCostUsd 仅作重议预警，不把单次调试动作或单个错误码写死在 scope 里，避免排障时反复自锁。修订时仅将真正受影响的里程碑放入 affected（或新增独立变更验证里程碑），保留无关已通过项的证据，严禁一股脑全选重置；逐项核销旧承诺：保留列入 milestones，重开列入 affected，取消或改名用 dropMilestones 并说明原因。协作传 collaboration:true，可用 memberTargets 指定成员交付；跨成员接口须列入 integrationMilestones，由主控独立 verify（tool_output 或 inspection），成员回报不算通过，在 scope 写明分工与费用边界；获准后范围内派工、续派和沟通不再逐次询问。实施计划审核通过即直接进入执行模式，不再分步“仅确认不执行”；审核不通过后状态会自动退回实施计划编写中并记录审核轮次与原因，必须按意见修订实施计划正文后重新 propose 提审，通过前不能执行。稍后单独申请执行时用 request_execution 展示 scope。暂缓或取消后保持只读。",
     "修改技术方案需重新确认，旧里程碑不是新提案。新决定或评审意见影响已有文档时，先读原文按章节重组条目或补充表格行（禁止在原段落末尾硬塞补丁）；改设计须重新确认后再同步实施计划。",
     "计划保留原验收条件，不用实测结果倒改承诺。独立评审不可用时如实说明。达到目标即停。",
   ].join("\n");

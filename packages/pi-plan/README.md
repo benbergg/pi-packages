@@ -75,6 +75,8 @@ pi -e ./packages/pi-plan
 - **普通问答不能审批。** 聚焦任务时只允许 `ask_user_question` 普通提问（省略 `kind` 或设为 `question`）。`kind="permission"` 在只读和执行中都会被硬拦截。问答不改变授权或审批记录。设计、执行与验收分别走 `request_design`、`propose` / `request_execution`、`accept`。
 - **文件工具与命令分开控制。** 执行授权只属于当前会话、任务和工作目录。`writeGlobs` 限制 `write` / `edit` 的允许路径，`forbiddenPaths` 优先禁止；配置任一种路径规则后也会拒绝工作目录外的目标。不配置路径规则时，不会从 `scope` 自动推导路径限制。
 - **执行时 `allowBash` 默认开放。** 路径规则不检查 Shell 内的写入。配置路径规则但未禁用 Bash 时，面板提示「路径拦截仅覆盖文件工具，Bash 仍开放」。可选择「禁用 Bash 并确认执行」或预设 `allowBash:false`；这也会拦截通过 Bash 运行测试。
+- **执行授权的 `externalPolicy` 限制 MCP 调用。** `none` 禁止调用，`readonly` 仅放行内置和显式配置的只读调用，`budgeted` 允许调用。Vortex 按子工具判定，浏览与提取可用，上传、填表、执行脚本不属于只读。调研和会诊可按名称申请额外 MCP、`web_search`、`web_fetch`；第三方只读能力由授权人核实。此策略不检查 Shell 内的网络访问。
+- **预算不是硬限额。** `maxCostUsd` 用于正式重议时的治理预警，不逐次拦截费用；`maxExternalCalls` 记录调用次数约定，不自动计数。
 - **无执行权不等于沙箱。** 规划和设计待确认阶段（`planning` / `design_pending`）主控仍可调用 Bash 取证，扩展不解析命令是否只读。文件写入、规划正文和授权研究工具各有自己的入口。用户手动 `!` 命令、其他受信任扩展、网络和费用不受路径规则隔离。未授权的外发、额外费用或不可逆操作仍须先确认。
 - **只换范围**用 `request_execution` 传 `replaceScope:true`、新 `scope` 和所需边界。旧执行与协作授权先撤销，取消不会复活旧权。仅需补充待决事项、结论或环境缺口时用 `checkpoint`，无需重复请求执行。
 
