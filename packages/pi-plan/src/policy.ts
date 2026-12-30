@@ -188,6 +188,14 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
     ].join("\n");
   }
 
+  if (task.next === 'confirm_plan') {
+    return [...header, '计划待审，已无剩余实施项。请用户用 /plan approve 仅确认计划，进入待验收，不授予写权限。'].join('\n');
+  }
+  if (task.next === 'request_execution') {
+    const stage = p.status === 'approval_pending' ? '计划已提交，待用户审核' : '已有计划，执行授权待恢复';
+    return [...header, `${stage}。保持只读，沿用现有内容，用 plan_record request_execution 提供 scope 请用户核对范围并确认执行。`].join('\n');
+  }
+
   const askRules =
     "关键取舍在写方案前说明代价和推荐项，用 ask_user_question 普通提问，结果需要持久化时用 checkpoint。审批只走规划专用动作。";
 
@@ -206,9 +214,6 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
       p.parentId ? '按本块独立判断，遵循父规划已确认的共享契约。' : '多个可独立交付的大目标先 split，写清依赖与验收边界。父项核对子项结果后用 accept，集成验证另计。',
       '有明确选项用 ask_user_question 普通提问，不用于授权。规划正文只用 plan_document。',
     ].join('\n');
-  }
-  if (p.status === 'approval_pending' && !p.documents.plan) {
-    return [...header, '已提交简案，保持只读。恢复需核对范围并用 request_execution，不补写文档。'].join('\n');
   }
   if (p.status === "planning" || p.status === "design_pending") {
     return [
