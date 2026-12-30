@@ -114,7 +114,6 @@ test("advisory brief and dispatch prompts enforce evidence-first, read-only, and
   assert.match(single, /set_goal/);
 
   const policyText = instructions(p, false);
-  assert.match(policyText, /discovery/);
   assert.match(policyText, /request_advisory/);
   assert.match(policyText, /set_goal/);
 });
@@ -225,7 +224,7 @@ function mockTurns(session, turns) {
   };
 }
 
-test("request_advisory falls back to single-session advisory without pi-warp and plan_guide loads discovery", async (t) => {
+test("request_advisory falls back to single-session advisory without pi-warp", async (t) => {
   const f = await setupSession(t, { withWarp: false });
   const p = create("不知道下一轮迭代什么", f.cwd, "local");
   save(p);
@@ -234,7 +233,6 @@ test("request_advisory falls back to single-session advisory without pi-warp and
   mockTurns(f.session, [
     {
       content: [
-        { type: "toolCall", id: "g1", name: "plan_guide", arguments: { topics: ["discovery"] } },
         { type: "toolCall", id: "a1", name: "plan_record", arguments: { action: "request_advisory", scope: "全局体检" } },
       ],
     },
@@ -245,11 +243,9 @@ test("request_advisory falls back to single-session advisory without pi-warp and
   await f.session.waitForIdle();
 
   assert.equal(f.toolResults[0].isError, false);
-  assert.match(f.toolResults[0].result.content[0].text, /动态研究：从问题到决定/);
-  assert.equal(f.toolResults[1].isError, false);
-  assert.match(f.toolResults[1].result.content[0].text, /未加载 pi-warp/);
-  assert.match(f.toolResults[1].result.content[0].text, /简单事实自行查证/);
-  assert.doesNotMatch(f.toolResults[1].result.content[0].text, /架构与稳定性专家/);
+  assert.match(f.toolResults[0].result.content[0].text, /未加载 pi-warp/);
+  assert.match(f.toolResults[0].result.content[0].text, /简单事实自行查证/);
+  assert.doesNotMatch(f.toolResults[0].result.content[0].text, /架构与稳定性专家/);
 });
 
 async function record(f, args) {
@@ -613,7 +609,6 @@ test("loadProjectAdvisors supports research mode, researchers config, and dynami
   const dispatch = buildAdvisoryDispatchPrompt(p, loadedResearch.advisors, "Agent Memory 选型", "research", ["mcp__vortex"]);
   assert.match(dispatch, /前沿技术只读调研团/);
   assert.match(dispatch, /agent_send/);
-  assert.match(dispatch, /frontier-rd/);
 
   const dynamic = buildDynamicCompositionPrompt(p, "Agent Memory 选型", "research", ["mcp__vortex"]);
   assert.match(dynamic, /动态研判/);
@@ -628,7 +623,7 @@ test("loadProjectAdvisors supports research mode, researchers config, and dynami
   assert.match(dynamicWithDoc, /读取已有文档：\/tmp\/research\.md/);
 });
 
-test("request_advisory research mode gates external tools, agent_send, warp-policy allowedTools, charter set_goal, and frontier-rd template", async (t) => {
+test("request_advisory research mode gates external tools, agent_send, warp-policy allowedTools, charter set_goal", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("收集并立项前沿 Agent 评测框架", f.cwd, "local");
   save(p);
@@ -683,13 +678,6 @@ test("request_advisory research mode gates external tools, agent_send, warp-poli
             killCriteria: ["接入改造成本超过 3 人日或误报率 > 15%"],
           },
         },
-        // 5. Load frontier-rd design template
-        {
-          type: "toolCall",
-          id: "guide_frd",
-          name: "plan_guide",
-          arguments: { topics: ["design"], template: "frontier-rd" },
-        },
       ],
     },
     { content: [{ type: "text", text: "frontier charter locked" }] },
@@ -724,8 +712,6 @@ test("request_advisory research mode gates external tools, agent_send, warp-poli
   assert.match(card, /立项预期与采纳核对/);
   assert.match(card, /采纳结论：采纳推广（覆盖率 94%，耗时 38s，建议推广）/);
 
-  assert.equal(f.toolResults[4].isError, false, JSON.stringify(f.toolResults[4]));
-  assert.match(f.toolResults[4].result.content[0].text, /立项成功指标与止损线/);
 });
 
 test("/plan scout command supports dynamic research team composition", async (t) => {

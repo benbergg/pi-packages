@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findMissingMilestones, isPlanStale, lintPlanDocument, lintReadability } from "../src/quality.ts";
+import { findMissingMilestones, isPlanStale, lintPlanDocument } from "../src/quality.ts";
 import { create, localDocument, summary } from "../src/state.ts";
 
 test("lintPlanDocument 拦截退化为设计摘要的计划（如缺少里程碑表、代码落点、验证命令和边界）", () => {
@@ -106,41 +106,10 @@ test("isPlanStale 识别设计更新后计划未同步与接续导入的过期�
   assert.equal(isPlanStale(p), true);
 });
 
-test("lintReadability 检测超长文本墙、表格单元格过载与多状态散文堆砌", () => {
-  const crampedDoc = [
-    "## 4. 接口与执行",
-    "",
-    "| 文件 | 改动 |",
-    "|---|---|",
-    `| \`Service.java\` | ${"按公司串行执行并校验差集、预记明细、写后回读、区分明确失败与未决中断，保留预生成 ID 与已完成轮次计数并输出未执行公司列表。".repeat(4)} |`,
-    "",
-    "HTTP 200/code=0 表示已返回执行报告，必须看 data.status：正常 SUCCEEDED、部分失败 PARTIAL_FAILURE 或全部失败 FAILED、存在未决 UNKNOWN、中途遇冲突 CONFLICT；失败附 reason（COMPANY_READ_FAILED、SOURCE_MISMATCH、WRITE_FAILED、WRITE_UNKNOWN、LEDGER_ERROR）；400/1001 参数错误，403/403 无运维授权，409/409 首次活动索引冲突，415 非 JSON 请求，503/503 依赖不可用。超时未收到报告先查活动台账，不认定回滚，也不要直接重跑。",
-  ].join("\n");
-
-  const warnings = lintReadability(crampedDoc);
-  assert.equal(warnings.length, 3, warnings.join("\n"));
-  assert.ok(warnings.some((w) => w.includes("超长文本段落") && w.includes("「4. 接口与执行」")));
-  assert.ok(warnings.some((w) => w.includes("超长单元格") && w.includes("「4. 接口与执行」")));
-  assert.ok(warnings.some((w) => w.includes("状态/错误码") && w.includes("「4. 接口与执行」")));
-});
-
-test("lintReadability 对结构化示例与代码块不误报", () => {
-  const refactoringExample = readFileSync(new URL("../examples/design/refactoring.md", import.meta.url), "utf8");
-  const integrationExample = readFileSync(new URL("../examples/design/integration.md", import.meta.url), "utf8");
-  assert.deepEqual(lintReadability(refactoringExample), []);
-  assert.deepEqual(lintReadability(integrationExample), []);
-
-  const codeBlockWithStatuses = [
-    "## 样例",
-    "```json",
-    '{"statuses":["SUCCEEDED","FAILED","UNKNOWN","CONFLICT","PARTIAL_FAILURE","SKIPPED"]}',
-    "```",
-    "",
-    "| 状态 | 说明 |",
-    "|---|---|",
-    "| `SUCCEEDED` / `FAILED` / `UNKNOWN` / `CONFLICT` | 已整理为表格，不触发散文告警 |",
-  ].join("\n");
-  assert.deepEqual(lintReadability(codeBlockWithStatuses), []);
+test("正式计划检查交付内容而不要求特定 Markdown 排版", () => {
+  const plain = "里程碑：修正导出。修改 src/export.ts，执行 npm test。非目标：改动存储。";
+  assert.deepEqual(lintPlanDocument(plain), []);
+  assert.equal(lintPlanDocument(plain.replace("npm test", "回归验证")).length, 1);
 });
 
 test("summary 截断过长里程碑证据避免系统提示词膨胀", () => {

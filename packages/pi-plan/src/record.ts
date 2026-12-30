@@ -354,7 +354,7 @@ export async function record(
         `已锁定本轮目标：${nextGoal}`,
         p.originalGoal ? `原始探索命题已保留：${p.originalGoal}` : undefined,
         ...charterLines,
-        `探索期旧决策已归档，不再污染设计阶段上下文。请勿停下等待用户再次回复“继续/同意”，立即在当前回合调用 plan_guide(topics:["design"]${p.charter ? ', template:"frontier-rd"' : ""}) 核对关键源码并直接推进技术方案设计。`,
+        "探索期旧决策已归档。立即核对关键源码并推进技术方案设计，无需再次请求继续。",
       ]
         .filter(Boolean)
         .join("\n");

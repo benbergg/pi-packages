@@ -171,7 +171,6 @@ const schema = Type.Object({
   codeAccepted: Type.Optional(Type.Boolean()),
   designVersion: Type.Optional(Type.Integer({ minimum: 1 })),
   planDesignVersion: Type.Optional(Type.Integer({ minimum: 1 })),
-  planGuideLoaded: Type.Optional(Type.Boolean()),
   planStale: Type.Optional(Type.Boolean()),
   acceptedGaps: Type.Optional(Type.Array(text)),
   milestones: Type.Array(

@@ -156,7 +156,7 @@ function convergence(dispatched: boolean): string {
   return [
     "亲查能改变决策的证据，按来源去重，说明独有发现、跨领域联系及驳回理由。事实冲突查原文，因果冲突找区分性验证，价值取舍交用户，不投票。",
     '专项直接给结论，不凑候选、不强制立项。需留存时在收尾前用 plan_document(kind: "research") 记录证据、未知和下一步。',
-    '仅有真实方向取舍时 ask；仅用户拍板新目标后 plan_record(action: "set_goal", goal: ...)；前沿预研再用 frontier-rd。',
+    '仅有真实方向取舍时 ask；仅用户拍板新目标后 plan_record(action: "set_goal", goal: ...)。',
     ...(dispatched ? ['否则 plan_record(action: "finish_advisory") 撤权并保留原目标。仅当新证据能改变决定时才重新申请下一轮。'] : []),
   ].join("\n");
 }
@@ -197,7 +197,7 @@ export function buildDynamicCompositionPrompt(
   p: Plan, scope: string, mode: AdvisoryMode, availableExternalTools: string[] = [], canDispatch = true,
 ): string {
   return [
-    `动态研判：${scope}。先读 plan_guide(discovery)，仅研究，尚未授权派工。`,
+    `动态研判：${scope}。仅研究，尚未授权派工。`,
     "对照项目目标、真实链路、历史取舍和结果，找出会改变决策的未知。简单事实自行查证，缺偏好问用户，缺数据说明取证方法。",
     evidence(mode), documents(p),
     canDispatch ? [

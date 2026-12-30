@@ -11,7 +11,7 @@ import type { PlanSessionState } from "./session-state.ts";
 
 export type ToolGuardDecision = { block: true; reason: string; terminate?: boolean } | undefined;
 
-export const PLAN_TOOLS = ["plan_record", "plan_document", "plan_wiki", "plan_review", "plan_guide"] as const;
+export const PLAN_TOOLS = ["plan_record", "plan_document", "plan_wiki", "plan_review"] as const;
 
 export const RESEARCH_FORBIDDEN_TOOLS = new Set([
   "write",
@@ -124,8 +124,8 @@ async function guardUnfocused(
     const labelHint = String(e.input.taskName || e.input.title || e.input.taskId || "新任务");
     const title =
       docType === "plan"
-        ? `检测到未启用 pi-plan 直接写入实施计划（${labelHint}）\n直接写入会跳过“先技术方案后实施计划”、工程模板与结构校验。`
-        : `检测到未启用 pi-plan 直接写入技术方案（${labelHint}）\n接入 pi-plan 可启用规范模板、分阶段审核与实施跟踪。`;
+        ? `检测到未启用 pi-plan 直接写入实施计划（${labelHint}）\n直接写入会跳过“先技术方案后实施计划”、计划校验。`
+        : `检测到未启用 pi-plan 直接写入技术方案（${labelHint}）\n接入 pi-plan 可启用分阶段审核与实施跟踪。`;
     const choice = await g.choices.choose(ctx, title, ["改用 pi-plan 规范流程（推荐）", "仅本次直接写入 Wiki"]);
     logEvent(
       ctx,
@@ -153,7 +153,7 @@ async function guardUnfocused(
       save(p);
       g.focus(ctx, p);
       return deny(
-        "已切换到 pi-plan 规范流程并激活规划工具。请先调用 plan_guide 读取对应指南，再通过 plan_document 保存技术方案（先 design，待用户确认后再写 plan）。",
+        "已切换到 pi-plan 规范流程并激活规划工具。请通过 plan_document 保存技术方案（先 design，待用户确认后再写 plan）。",
       );
     }
     if (choice === "仅本次直接写入 Wiki") {

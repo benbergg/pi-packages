@@ -133,8 +133,6 @@ test("bugfix workflow defaults to L1 轻量修复, concise policy, and escalates
 
   const prompt = instructions(p, false);
   assert.match(prompt, /Bugfix 轻量修复模式（单文档闭环）/);
-  assert.match(prompt, /plan_guide\(topics:\["bugfix"\]\)/);
-  assert.doesNotMatch(prompt, /按指南的方法、模板和示范独立推导设计/);
 
   // Upgrading depth to 标准 escalates to L2
   p.depth = "standard";
@@ -170,7 +168,7 @@ test("lintPlanDocument(bugfix:true) validates lightweight 3-item checks without 
   assert.ok(issues.some((x) => x.includes("开发分支")));
 });
 
-test("/plan fix runs single-doc bugfix lifecycle: bugfix guide -> direct plan_document -> 1-step propose & execute", async (t) => {
+test("/plan fix runs single-doc bugfix lifecycle: direct plan_document -> 1-step propose & execute", async (t) => {
   const { session, panels, answers, toolResults } = await setupSession(t, { withWarp: true });
 
   const bugfixDoc = [
@@ -200,7 +198,6 @@ test("/plan fix runs single-doc bugfix lifecycle: bugfix guide -> direct plan_do
   mockTurns(session, [
     {
       content: [
-        { type: "toolCall", id: "c1", name: "plan_guide", arguments: { topics: ["bugfix"] } },
         { type: "toolCall", id: "c2", name: "plan_document", arguments: { kind: "plan", taskName: "回评容量校验修复", content: bugfixDoc } },
         {
           type: "toolCall",
@@ -234,10 +231,6 @@ test("/plan fix runs single-doc bugfix lifecycle: bugfix guide -> direct plan_do
   await session.prompt("/plan fix 诊断禅道bug#85435 故障原因");
   await new Promise((r) => setImmediate(r));
   await session.waitForIdle();
-
-  const guideRes = toolResults.find((r) => r.id === "c1");
-  assert.equal(guideRes?.isError, false);
-  assert.match(guideRes?.result?.content?.[0]?.text ?? "", /hotfix_YYYYMMDD/);
 
   const docRes = toolResults.find((r) => r.id === "c2");
   assert.equal(docRes?.isError, false);

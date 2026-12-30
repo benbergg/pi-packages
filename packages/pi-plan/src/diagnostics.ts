@@ -32,7 +32,6 @@ export function category(message: string) {
   if (/\/plan done/.test(message)) return "未进入结项";
   if (/已结束/.test(message)) return "已结束只读";
   if (/待决|未完成里程碑/.test(message)) return "待决项或里程碑未就绪";
-  if (/先调用 plan_guide/.test(message)) return "未先读取规划指南";
   if (/缺少必要结构/.test(message)) return "实施计划结构不完整";
   if (/未在实施计划正文中出现/.test(message)) return "里程碑与正文不一致";
   if (/基于旧版设计尚未同步/.test(message)) return "计划未同步最新设计";

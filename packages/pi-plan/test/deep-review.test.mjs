@@ -283,7 +283,6 @@ test("启用 Warp 时设计与计划首次提交即人工审核，验证不自�
   mockTurns(f.session, [
     {
       content: [
-        { type: "toolCall", id: "g1", name: "plan_guide", arguments: { topics: ["plan"] } },
         { type: "toolCall", id: "p0", name: "plan_document", arguments: { kind: "plan", content: planContent } },
         { type: "toolCall", id: "p1", name: "plan_record", arguments: { action: "propose", milestones: ["完成核心实现"], scope: "修改 src/a.ts 并运行单测" } },
       ],

@@ -84,7 +84,7 @@ import { confirmsDesign, designConfirmationWithNote, executionRequestWithNote, e
 import { category, logEvent, logWarpEvent, recentReport, scorecardReport, sessionReport } from "../src/diagnostics.ts";
 import { planningFiles, previewClose, resolveClose, capability, checkWiki, pickWiki, referencesTask, requireWiki, wiki, WikiWriter } from "../src/wiki.ts";
 import { runWebReview } from "../src/web-review.ts";
-import { pendingDocs, findMissingMilestones, isPlanStale, lintPlanDocument, lintReadability } from "../src/quality.ts";
+import { pendingDocs, findMissingMilestones, isPlanStale, lintPlanDocument } from "../src/quality.ts";
 
 import {
   buildDeepReviewBrief,
@@ -117,12 +117,6 @@ import {
 const key = "pi-plan";
 const researchForbidden = RESEARCH_FORBIDDEN_TOOLS;
 const tools: string[] = [...PLAN_TOOLS];
-const guides = {
-  discovery: "discovery.md",
-  research: "research.md",
-  design: "technical-design.md",
-  plan: "implementation-plan.md",
-};
 const common = { defaultActive: false, executionMode: "sequential", exposure: "model-only" } as const;
 function allowsResearchTool(granted: Set<string>, name: string) {
   if (granted.has(name)) return true;
@@ -1339,41 +1333,6 @@ export default function planExtension(pi: ExtensionAPI) {
       return output(`${result}，暂缓评审，保持只读，不再追问。`);
     },
   });
-  pi.registerTool({
-    ...common,
-    name: "plan_guide",
-    label: "工程规划指南",
-    description: "读取工程指南。discovery 用于方向未定时的迭代探索与专家会诊；design 传 template 选择主模板，省略只读选型说明；plan 自动附实施计划模板；bugfix 读取轻量《Bug 修复单》单文档模板。",
-    parameters: Type.Object({
-      topics: Type.Array(Type.Enum(["discovery", "research", "design", "plan", "bugfix"]), { minItems: 1, uniqueItems: true }),
-      template: Type.Optional(Type.Enum(
-        ["refactoring", "integration", "feature", "business-change", "complex-business", "workflow-audit", "frontier-rd"],
-        { description: "refactoring 简化重构（含同时补功能）；integration 已有能力开放或链路融合；feature 新功能；business-change 局部规则调整；complex-business 多场景规则升级；workflow-audit 工作流梳理；frontier-rd 前沿技术预研与 PoC 落地研发。" },
-      )),
-    }, { additionalProperties: false }),
-    async execute(_id, { topics, template }, _signal, _on, ctx) {
-      if (template && !topics.includes("design")) throw new Error("技术方案模板仅用于 design");
-      const sections: string[] = [];
-      for (const topic of topics) {
-        if (topic === "bugfix") {
-          sections.push(readFileSync(new URL("../templates/plan/bugfix.md", import.meta.url), "utf8"));
-          continue;
-        }
-        sections.push(readFileSync(new URL(`../guides/${guides[topic]}`, import.meta.url), "utf8"));
-        const file = topic === "plan" ? "plan/implementation" : topic === "design" && template ? `design/${template}` : undefined;
-        if (file) sections.push(readFileSync(new URL(`../templates/${file}.md`, import.meta.url), "utf8"));
-        if (topic === "design" && (template === "refactoring" || template === "integration")) {
-          sections.push(readFileSync(new URL(`../examples/design/${template}.md`, import.meta.url), "utf8"));
-        }
-      }
-      if (topics.includes("plan") && session.current) {
-        const next = structuredClone(session.current);
-        next.planGuideLoaded = true;
-        update(ctx, next);
-      }
-      return output(sections.join("\n"));
-    },
-  });
   async function connectTarget(ctx: ExtensionToolContext) {
     const base = get();
     if (session.declinedWiki || !ctx.hasUI) throw new Error("未确认接续，停止，不新建任务");
@@ -1501,9 +1460,6 @@ export default function planExtension(pi: ExtensionAPI) {
           throw new Error(`Bug 修复单缺少必要信息，未保存，请补齐后重新保存：\n- ${issues.join("\n- ")}`);
         }
       } else if (content && kind === "plan" && !section && p.depth !== "light") {
-        if (p.documents.design && !p.documents.plan && !p.planGuideLoaded) {
-          throw new Error('编写正式实施计划前，请先调用 plan_guide(topics:["plan"]) 读取实施计划指南与模板。');
-        }
         const issues = lintPlanDocument(content, { verificationOnly: intent === "add" });
         if (issues.length) {
           throw new Error(`实施计划缺少必要结构，未保存，请补齐后重新保存：\n- ${issues.join("\n- ")}`);
@@ -1594,9 +1550,6 @@ export default function planExtension(pi: ExtensionAPI) {
           throw new Error(`正文已写入 ${value}，关联记录未保存：${err}。请先接续已有任务，不要重复新建。`);
         }
       }
-      const readabilityInput = sections?.length ? sections.map((s) => s.content).join("\n\n") : content;
-      const readabilityWarnings =
-        readabilityInput && (kind === "design" || kind === "plan") ? lintReadability(readabilityInput) : [];
       const staleReviewWarning =
         writing &&
         kind === "design" &&
@@ -1606,19 +1559,15 @@ export default function planExtension(pi: ExtensionAPI) {
         p.designVersion > session.deepReviewGrant.baseDesignVersion
           ? `\n\n⚠️ 当前存在基于旧版技术方案（v${session.deepReviewGrant.baseDesignVersion}）的在途深度评审，本次已更新至 v${p.designVersion}；请用 agent_send 同步增量变更或调用 agent_abort 中止旧评审后按最新版重审，避免旧版裁决覆盖新版设计。`
           : "";
-      const warningSuffix = readabilityWarnings.length
-        ? `\n\n可读性提示（非阻塞，建议按条目/表格拆分）：\n- ${readabilityWarnings.join("\n- ")}`
-        : "";
-      const combinedSuffix = `${staleReviewWarning}${warningSuffix}`;
       if (writing && kind === "design" && p.questions.length) {
         return output(
-          `${value}\n注意：当前仍有 ${p.questions.length} 条未决问题（如：${p.questions[0]}），暂未进入“技术方案待确认”状态${scope ? "，本次 scope 未触发确认面板" : ""}；${session.gateBlockedThisTurn ? "本轮不再追问" : "请先解决未答项再发起确认"}。${combinedSuffix}`,
+          `${value}\n注意：当前仍有 ${p.questions.length} 条未决问题（如：${p.questions[0]}），暂未进入“技术方案待确认”状态${scope ? "，本次 scope 未触发确认面板" : ""}；${session.gateBlockedThisTurn ? "本轮不再追问" : "请先解决未答项再发起确认"}。${staleReviewWarning}`,
         );
       }
       if (writing && kind === "design" && scope && p.status === "design_pending" && !p.questions.length && !session.gateBlockedThisTurn) {
         const res = await promptDesignApproval(ctx, get(), scope);
-        if (combinedSuffix && res.content[0]?.type === "text") {
-          res.content[0] = { type: "text", text: res.content[0].text + combinedSuffix };
+        if (staleReviewWarning && res.content[0]?.type === "text") {
+          res.content[0] = { type: "text", text: res.content[0].text + staleReviewWarning };
         }
         return res;
       }
@@ -1638,7 +1587,7 @@ export default function planExtension(pi: ExtensionAPI) {
           researchAuditHint = formatConvergenceAuditWarning(auditConvergence(ledgers, writtenText));
         }
       }
-      return output(`${value}${designSavedHint}${researchAuditHint}${combinedSuffix}`);
+      return output(`${value}${designSavedHint}${researchAuditHint}${staleReviewWarning}`);
     },
   });
   pi.registerTool({
