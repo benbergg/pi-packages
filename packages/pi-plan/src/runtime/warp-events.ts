@@ -17,6 +17,7 @@ import {
 import { depthLabels, findPlan, statusLabels, save, writable } from "../state.ts";
 import { logWarpEvent } from "../diagnostics.ts";
 import { extractReportLedger } from "../ledger.ts";
+import { isResearchTool } from "./tool-guard.ts";
 import type { PlanRuntime } from "./session.ts";
 
 export function registerWarpEvents(runtime: PlanRuntime) {
@@ -38,7 +39,8 @@ export function registerWarpEvents(runtime: PlanRuntime) {
       } else if (session.advisoryGrant) {
         policy.scope = session.advisoryGrant.scope;
         policy.grant = session.advisoryGrant;
-        if (session.advisoryGrant.tools.size > 0) policy.allowedTools = [...session.advisoryGrant.tools];
+        const tools = [...session.advisoryGrant.tools].filter(isResearchTool);
+        if (tools.length) policy.allowedTools = tools;
         policy.memberBriefs = Object.fromEntries(
           [...session.advisoryGrant.members.entries()].map(([memberName, state]) => [memberName, state.brief]),
         );

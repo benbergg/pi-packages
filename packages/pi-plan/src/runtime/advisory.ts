@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { PI_EVENTS, PROTOCOL_VERSION, type CloseAdvisoryEvent } from "../../../pi-protocol/index.ts";
 import { clearAdvisoryState, saveAdvisoryState } from "./advisory-store.ts";
-import { RESEARCH_FORBIDDEN_TOOLS } from "./tool-guard.ts";
+import { isResearchTool } from "./tool-guard.ts";
 import type { AdvisoryMemberState } from "./session-state.ts";
 import { writable, type Plan } from "../state.ts";
 import { label, output } from "./presentation.ts";
@@ -20,7 +20,6 @@ import {
 } from "../advisory.ts";
 import type { PlanRuntime } from "./session.ts";
 
-const researchForbidden = RESEARCH_FORBIDDEN_TOOLS;
 export type AdvisoryRuntime = ReturnType<typeof createAdvisory>;
 export function createAdvisory(runtime: PlanRuntime) {
   const { pi, session, choices, get, member, hasWarp, reviewModelConfig } = runtime;
@@ -138,7 +137,7 @@ export function createAdvisory(runtime: PlanRuntime) {
       return confirmAdvisory(ctx, p, loaded.advisors, scope, mode, "项目配置");
     }
     const allowed = request.tools?.map(t => t.trim());
-    if (allowed?.some(t => researchForbidden.has(t))) throw new Error("会诊工具仅限外部只读工具，不支持写入、命令或派工工具");
+    if (allowed?.some(t => !isResearchTool(t))) throw new Error("会诊工具仅限外部只读工具，不支持写入、命令或派工工具");
     if (!request.advisors) return advisoryRequestPrompt(scope, mode, hasWarp() && ctx.hasUI);
     const advisors = normalizeAdvisors(request.advisors);
     if (advisors.length !== request.advisors.length) throw new Error("每位成员需包含有效的 role 与 focus");

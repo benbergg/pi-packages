@@ -1,7 +1,7 @@
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { clearAdvisoryState } from "./advisory-store.ts";
 import { evaluateGovernanceBudget, formatCapabilityGrant } from "../governance.ts";
-import { RESEARCH_FORBIDDEN_TOOLS } from "./tool-guard.ts";
+import { isResearchTool } from "./tool-guard.ts";
 import { projectTaskReadModel, canStart, needsDesign, phase, type Plan } from "../state.ts";
 import {
   checkFormalPlan,
@@ -26,7 +26,6 @@ import type { AdvisoryRuntime } from "./advisory.ts";
 import type { SplitRuntime } from "./split.ts";
 import type { Acceptance } from "./acceptance.ts";
 
-const researchForbidden = RESEARCH_FORBIDDEN_TOOLS;
 export function registerRecordTool(
   runtime: PlanRuntime,
   approval: ApprovalRuntime,
@@ -58,7 +57,7 @@ export function registerRecordTool(
         if (session.gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
         const p = get();
         if (session.executing || !needsDesign(p)) throw new Error("仅在调研/技术方案规划阶段可申请调研期临时只读放行");
-        if (u.tools.some((t) => researchForbidden.has(t)))
+        if (u.tools.some((t) => !isResearchTool(t)))
           throw new Error("调研期临时放行仅限外部只读工具，不支持写入、命令或派工工具");
         const title = [`调研期只读工具放行 · ${label(p)}`, `工作目录：${ctx.cwd}`, `放行工具：${u.tools.join("、")}`, `只读范围：${u.scope}`].join("\n");
         if (!ctx.hasUI) {

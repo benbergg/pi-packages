@@ -13,20 +13,12 @@ export type ToolGuardDecision = { block: true; reason: string; terminate?: boole
 
 export const PLAN_TOOLS = ["plan_record", "plan_document", "plan_wiki", "plan_review"] as const;
 
-export const RESEARCH_FORBIDDEN_TOOLS = new Set([
-  "write",
-  "edit",
-  "powershell",
-  "wiki_task_write",
-  "wiki_task_close_apply",
-  "wiki_task_close_preview",
-  "agent_spawn",
-  "agent_assign",
-  "agent_send",
-  "agent_apply",
-]);
+export function isResearchTool(name: string): boolean {
+  return name === "mcp" || name.startsWith("mcp__") || name === "web_search" || name === "web_fetch";
+}
 
 export function allowsResearchTool(granted: Set<string>, name: string): boolean {
+  if (!isResearchTool(name)) return false;
   if (granted.has(name)) return true;
   for (const tool of granted) {
     if (tool.startsWith("mcp__") && name.startsWith(`${tool}__`)) return true;
@@ -74,7 +66,6 @@ function guardManagedMember(
   if (
     assignment.mode &&
     assignment.allowedTools?.length &&
-    !RESEARCH_FORBIDDEN_TOOLS.has(name) &&
     allowsResearchTool(new Set(assignment.allowedTools), name)
   ) {
     return { handled: true, decision: undefined };
@@ -177,7 +168,7 @@ function guardAdvisory(
   }
   const name = e.toolName;
   const teamLabel = advisoryGrant.mode === "research" ? "前沿调研团" : "专家会诊";
-  if (advisoryGrant.tools.size > 0 && !RESEARCH_FORBIDDEN_TOOLS.has(name) && allowsResearchTool(advisoryGrant.tools, name)) {
+  if (allowsResearchTool(advisoryGrant.tools, name)) {
     const pending = g.state.pendingAdvisoryMembers();
     if (pending.length > 0) {
       return {
