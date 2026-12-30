@@ -80,7 +80,7 @@ import { label, nextReviewRound, output } from "../src/runtime/presentation.ts";
 import { createChoices } from "../src/choice.ts";
 import { record, recordSchema, reviewOnly } from "../src/record.ts";
 import { confirmsDesign, designConfirmationWithNote, executionRequestWithNote, explicit, instructions, readOnly } from "../src/policy.ts";
-import { category, logEvent, logWarpEvent, recentReport, scorecardReport, sessionReport } from "../src/diagnostics.ts";
+import { category, logEvent, logWarpEvent, recentReport, sessionReport } from "../src/diagnostics.ts";
 import { planningFiles, previewClose, resolveClose, capability, checkWiki, pickWiki, referencesTask, requireWiki, wiki, WikiWriter } from "../src/wiki.ts";
 import { runWebReview } from "../src/web-review.ts";
 import { pendingDocs, findMissingMilestones, isPlanStale, lintPlanDocument } from "../src/quality.ts";
@@ -1853,7 +1853,7 @@ export default function planExtension(pi: ExtensionAPI) {
         action = Object.hasOwn(actions, cmd) ? cmd : cmd.startsWith("resume ") ? "resume" : cmd === "list" ? "list" : "new";
         if (cmd === "doctor") {
           const wikiCheckOption = "核对 Wiki 关联（使用当前模型，只读）";
-          const options = ["分析当前会话", "最近 7 天使用情况", "高频错误与拦截", "任务产出记分卡", wikiCheckOption];
+          const options = ["分析当前会话", "最近 7 天使用情况", "高频错误与拦截", wikiCheckOption];
           const choice = ctx.hasUI ? await choose(ctx, "pi-plan · 使用诊断", options) : options[0];
           if (!choice) return;
           if (choice === wikiCheckOption) {
@@ -1865,9 +1865,7 @@ export default function planExtension(pi: ExtensionAPI) {
             const report =
               choice === "分析当前会话"
                 ? sessionReport(ctx, session.current, session.executing)
-                : choice === "任务产出记分卡"
-                  ? scorecardReport()
-                  : recentReport(choice === "高频错误与拦截");
+                : recentReport(choice === "高频错误与拦截");
             if (ctx.hasUI) ctx.ui.notify(report, "info");
             else pi.sendMessage({ customType: "pi-plan-doctor", content: report, display: true });
           }

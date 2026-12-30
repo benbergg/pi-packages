@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { create, save } from "../src/state.ts";
 import { findStaleVerifiedMilestones, formatAcceptanceCard } from "../src/risk.ts";
-import { logWarpEvent, scorecardReport } from "../src/diagnostics.ts";
+import { logWarpEvent, recentReport, sessionReport } from "../src/diagnostics.ts";
 
 test("p1: formatAcceptanceCard flags verified milestones as stale when workspace fingerprint changes", () => {
   const p = create("实现缓存刷新机制", "/tmp/demo", "local");
@@ -22,8 +22,8 @@ test("p1: formatAcceptanceCard flags verified milestones as stale when workspace
   assert.match(card, /边界回归测试 — ✓ edge tests passed \[⚠️ 验证后代码已变，建议复验\]/);
 });
 
-test("p1: scorecardReport aggregates cross-package warp collaboration telemetry", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "pi-plan-scorecard-"));
+test("诊断读取匿名 Warp 日志与会话权限，不输出任务内容或表现指标", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-plan-diagnostics-"));
   const agentDir = join(dir, "agent");
   mkdirSync(agentDir, { recursive: true });
   const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -52,6 +52,11 @@ test("p1: scorecardReport aggregates cross-package warp collaboration telemetry"
     turns: 1,
   });
 
-  const report = scorecardReport();
-  assert.match(report, /多 Agent 协作（近 30 天）：共 2 次（正常 1 \/ 异常 1 · 平均耗时 10s · 累计 6,000 tokens · 估算 \$0\.0170）/);
+  const report = recentReport(true);
+  assert.match(report, /错误事件 1，策略拦截 0/);
+  assert.match(report, /report:scout · 失败/);
+  const ctx = {sessionManager: {getBranch: () => []}};
+  assert.match(sessionReport(ctx, p, false), /只读/);
+  assert.match(sessionReport(ctx, p, true), /已授权/);
+  assert.doesNotMatch(report, /多成员调研与评审|demo|完成率|平均耗时|人工介入/);
 });

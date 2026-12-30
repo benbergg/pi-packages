@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { list, phase, root, statusLabels, type Plan } from "./state.ts";
+import { phase, root, statusLabels, type Plan } from "./state.ts";
 
 const version: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 type Event = "command" | "focus" | "restore" | "state" | "authorization" | "interaction" | "tool" | "wiki" | "blocked" | "warp";
@@ -159,119 +159,4 @@ export function recentReport(errorsOnly: boolean, now = new Date()) {
     !errorsOnly && counts(rows.filter(r => r.event === "state").map(r => `${r.action} → ${r.status}`)),
     `错误事件 ${failures.length}，策略拦截 ${blocked.length}`,
     counts([...failures, ...blocked].map(r => `${r.action} · ${r.reason ?? r.result}`))].filter(Boolean).join("\n");
-}
-
-function formatDuration(ms: number): string {
-  const minutes = Math.max(1, Math.round(ms / 60_000));
-  if (minutes < 60) return `${minutes} 分钟`;
-  const hours = minutes / 60;
-  if (hours < 24) return `${hours.toFixed(1)} 小时`;
-  return `${(hours / 24).toFixed(1)} 天`;
-}
-
-function safeList(archived: boolean): Plan[] {
-  try {
-    return list(archived);
-  } catch {
-    return [];
-  }
-}
-
-const TOUCH_RESULTS = new Set(["reject", "adjust", "reverify", "selected", "free_text"]);
-
-/**
- * Outcome-oriented scorecard across local active/archived plans and recent 30-day logs.
- * Strictly aggregated counts/rates — never exposes task titles, goals, paths, or reasons.
- */
-export function scorecardReport(now = new Date()) {
-  const active = safeList(false);
-  const archived = safeList(true);
-  const all = [...active, ...archived];
-  if (!all.length) return "任务产出记分卡 · 暂无本地规划记录。";
-
-  const completed = archived.filter((p) => p.status === "completed");
-  const cancelled = archived.filter((p) => p.status === "cancelled");
-  const closed = completed.length + cancelled.length;
-  const lines: string[] = [
-    "任务产出记分卡 · 本机规划与近 30 天日志",
-    `任务总览：共 ${all.length} 个（进行中 ${active.length} · 已完成 ${completed.length} · 已取消 ${cancelled.length}）`,
-  ];
-
-  if (closed > 0) {
-    const closeRate = Math.round((completed.length / closed) * 100);
-    const overallRate = Math.round((completed.length / all.length) * 100);
-    const lowHint = closed >= 2 && closeRate < 50 ? " ⚠️ 低于 50%，建议核查前期需求清晰度" : "";
-    lines.push(`完成率：已结项中 ${completed.length}/${closed} (${closeRate}%) · 占全部 ${completed.length}/${all.length} (${overallRate}%)${lowHint}`);
-  } else {
-    lines.push("完成率：尚无已结项任务");
-  }
-
-  if (completed.length > 0) {
-    const clean = completed.filter((p) => !p.acceptedGaps?.length).length;
-    lines.push(`无遗留验收：${clean}/${completed.length} (${Math.round((clean / completed.length) * 100)}%)`);
-  }
-
-  const reviewed = all.filter((p) => p.reviews && p.reviews.length > 0);
-  if (reviewed.length > 0) {
-    let designRejects = 0;
-    let planRejects = 0;
-    for (const p of reviewed) {
-      for (const r of p.reviews ?? []) {
-        if (r.verdict !== "rejected") continue;
-        if (r.stage === "design") designRejects++;
-        else planRejects++;
-      }
-    }
-    const totalRejects = designRejects + planRejects;
-    const avgRejects = (totalRejects / reviewed.length).toFixed(2);
-    lines.push(
-      `审核驳回：共 ${totalRejects} 次（设计 ${designRejects} / 计划 ${planRejects}），均值 ${avgRejects} 次/任务（统计 ${reviewed.length} 个含审核任务）`,
-    );
-  }
-
-  const rows = readRecentLogs(30, now);
-  const touchesByPlan = new Map<string, number>();
-  const plansInLogs = new Set<string>();
-  for (const r of rows) {
-    if (!r.plan) continue;
-    plansInLogs.add(r.plan);
-    if (r.event === "interaction" && TOUCH_RESULTS.has(r.result)) {
-      touchesByPlan.set(r.plan, (touchesByPlan.get(r.plan) ?? 0) + 1);
-    }
-  }
-  if (plansInLogs.size > 0) {
-    const totalTouches = [...touchesByPlan.values()].reduce((a, b) => a + b, 0);
-    const avgTouches = totalTouches / plansInLogs.size;
-    const touchHint = avgTouches > 2 ? " ⚠️ 超过 2 次，可关注前期澄清与范围切分" : "";
-    lines.push(`人工介入（近 30 天）：均值 ${avgTouches.toFixed(2)} 次/任务（${plansInLogs.size} 个任务共 ${totalTouches} 次交互纠偏/问答）${touchHint}`);
-  }
-
-  const durations = completed
-    .filter((p) => typeof p.created === "number" && p.updated >= p.created)
-    .map((p) => p.updated - (p.created as number));
-  if (durations.length > 0) {
-    const avgMs = durations.reduce((a, b) => a + b, 0) / durations.length;
-    lines.push(`平均结项周期：${formatDuration(avgMs)}（统计 ${durations.length} 个带创建时间任务）`);
-  }
-
-  const warpRows = rows.filter((r) => r.event === "warp");
-  if (warpRows.length > 0) {
-    const okCount = warpRows.filter((r) => r.result === "ok").length;
-    const failCount = warpRows.length - okCount;
-    const totalTokens = warpRows.reduce((sum, r) => sum + (r.metrics?.totalTokens ?? 0), 0);
-    const totalCost = warpRows.reduce((sum, r) => sum + (r.metrics?.cost ?? 0), 0);
-    const warpDurations = warpRows
-      .map((r) => r.metrics?.durationMs)
-      .filter((v): v is number => typeof v === "number" && v >= 0);
-    const avgDur = warpDurations.length
-      ? ` · 平均耗时 ${Math.round(warpDurations.reduce((a, b) => a + b, 0) / warpDurations.length / 1000)}s`
-      : "";
-    const tokenPart = totalTokens > 0 ? ` · 累计 ${totalTokens.toLocaleString("en-US")} tokens` : "";
-    const costPart = totalCost > 0 ? ` · 估算 $${totalCost.toFixed(4)}` : "";
-    lines.push(
-      `多 Agent 协作（近 30 天）：共 ${warpRows.length} 次（正常 ${okCount} / 异常 ${failCount}${avgDur}${tokenPart}${costPart}）`,
-    );
-  }
-
-  return lines.join("\n");
 }

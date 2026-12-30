@@ -48,7 +48,7 @@ test("显式评审的非结构化回报仍须按 PoC 红线裁决", () => {
   assert.match(l2Reminder, /\[defense\]/);
 });
 
-test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop guidance", async () => {
+test("verify 给出下一步，checkpoint 仅确认保存当前阶段", async () => {
   const p = create("PoC 验证", "/tmp/demo", "local");
   p.status = "executing";
   p.milestones = [{ name: "M1 最小垂直切片" }, { name: "M2 批量对比" }];
@@ -94,7 +94,7 @@ test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop gu
     true,
     noopSave,
   );
-  assert.match(pureNextMsg, /无需每步单独调用 checkpoint 更新 next/);
+  assert.equal(pureNextMsg, '已保存 · 待验收');
 
   const decisionCheckpointMsg = await record(
     p,
@@ -103,7 +103,7 @@ test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop gu
     true,
     noopSave,
   );
-  assert.doesNotMatch(decisionCheckpointMsg, /无需每步单独调用 checkpoint/);
+  assert.equal(decisionCheckpointMsg, pureNextMsg);
 });
 
 test("部分通过后恢复：停点优先，后续任务不是失败项；重授仅保留新范围", async () => {

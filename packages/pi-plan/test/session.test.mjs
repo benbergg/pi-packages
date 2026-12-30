@@ -2518,10 +2518,10 @@ test("accept 展示确定性 diff 风险验收卡，且本地归档后同轮拦�
   assert.match(panels.at(-1), /auth\.ts/);
   assert.match(panels.at(-1), /撤回提示：/);
 
-  answers.push("任务产出记分卡");
+  answers.push("高频错误与拦截");
   await prompt("/plan doctor");
-  assert.match(notes.at(-1), /任务产出记分卡/);
-  assert.match(notes.at(-1), /已完成 1/);
+  assert.doesNotMatch(panels.at(-1), /记分卡/);
+  assert.match(notes.at(-1), /策略拦截 [1-9]/);
   assert.ok(!notes.at(-1).includes("验收风险扫描测试"));
 });
 

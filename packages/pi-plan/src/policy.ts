@@ -158,7 +158,7 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
 
   const delivery = "计划保留原验收条件，不用实测结果倒改承诺。实际交付、使用方法、验证结果及未验证项写入完成说明（report）。若发布后还需补订、迁移或配置才能生效，单列可交接的上线运维说明：适用对象、操作顺序、成功信号与回退边界。区分待执行和已执行。达到目标即停。";
   const commonPersistence =
-    "仅当本轮产生尚未落盘的新决定、新待决问题或阶段阻塞需要跨轮保存时，才用 plan_record checkpoint 持久化完整有效集合（将“同意1B”还原为含义，保留未答项）；正常连续推进中不要为更新 next 单独调用 checkpoint，若本轮已通过 propose、verify、replan 或 plan_document 推进状态，无需再额外调用 checkpoint。多个互相独立的只读查询（read、grep、codegraph）应在同一回合并行批量发起，避免逐文件串行单发和重复读取已有上下文。规划正文只用 plan_document，首次保存传 taskName（提炼 20 字以内业务短名，如“工单批量更新与状态回写”，不复制目标前缀、路径或 Markdown），不直接写 Wiki 或仓库。恢复后按需读取缺失文档章节，不重复调研。" +
+    "只在新决定、待决项或实际阻塞尚未落盘时用 checkpoint；不要为更新 next 单独调用 checkpoint。独立只读查询并行批量发起。规划正文只用 plan_document，首次保存传 taskName（提炼 20 字以内业务短名，如“工单批量更新与状态回写”，不复制目标前缀、路径或 Markdown），不直接写 Wiki 或仓库。恢复后按需读取缺失文档章节，不重复调研。" +
     (p.parentId
       ? "当前为子规划：优先复用父规划参考文档与已继承的共享决策，只围绕本块目标展开设计与实施，不修改父规划正文。"
       : "若当前任务体量过大、包含多个可独立设计与验收的大块，可用 plan_record(action:\"split\", chunks:[{title, goal}, ...]) 将其拆分为子规划，并在新会话中逐块独立推进。");

@@ -258,5 +258,5 @@ test("P2-4: policy instructions 明确避免无意义的每轮 checkpoint 刷屏
     documents: {},
   };
   const text = instructions(p, true);
-  assert.match(text, /无需再额外调用 checkpoint/);
+  assert.match(text, /只在新决定、待决项或实际阻塞尚未落盘时用 checkpoint/);
 });

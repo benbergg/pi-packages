@@ -478,13 +478,5 @@ export async function record(
     }
   }
   save(p);
-  const pureNextCheckpoint =
-    u.action === "checkpoint" &&
-    u.next !== undefined &&
-    !u.decisions &&
-    !u.decisionsAppend &&
-    !u.questions;
-  return pureNextCheckpoint
-    ? `已保存 · ${phase(p)}（提示：正常连续推进中无需每步单独调用 checkpoint 更新 next，仅在产生新决策、待决项或明确暂停阻塞时持久化即可）`
-    : `已保存 · ${phase(p)}`;
+  return `已保存 · ${phase(p)}`;
 }
