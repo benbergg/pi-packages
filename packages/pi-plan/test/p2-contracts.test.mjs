@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import ts from 'typescript';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -14,6 +15,16 @@ import { instructions, readOnly } from "../src/policy.ts";
 import { create, localDocument, save } from "../src/state.ts";
 import { prepareRecord, recordSchema } from "../src/record.ts";
 import { Value } from "typebox/value";
+
+test('state 依赖闭包仅包含底层能力定义，禁止回引策略与运行时', () => {
+  for (const name of ['state.ts', 'capability.ts']) {
+    const file = new URL(`../src/${name}`, import.meta.url);
+    const { importedFiles } = ts.preProcessFile(readFileSync(file, 'utf8'), true, true);
+    for (const { fileName } of importedFiles.filter(i => i.fileName.startsWith('.'))) {
+      assert.equal(new URL(fileName, file).href, new URL('./capability.ts', file).href, `${name} -> ${fileName}`);
+    }
+  }
+});
 
 test("plan_record 按动作隔离字段，兼容旧会话但不接受混合权限与证据", () => {
   const valid = [

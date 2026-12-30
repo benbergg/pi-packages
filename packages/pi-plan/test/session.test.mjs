@@ -22,7 +22,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { getKeybindings } from "@earendil-works/pi-tui";
-import { list, save } from "../src/state.ts";
+import { list, save, projectTaskReadModel, summary } from "../src/state.ts";
 import { designReview, explicit, instructions, planReview } from "../src/policy.ts";
 import { review } from "../src/review.ts";
 import { capability } from "../src/wiki.ts";
@@ -1019,6 +1019,36 @@ test("日志目录不可写时提示一次，不中断规划", async (t) => {
 test("独立的执行短语才授权", () => {
   for (const text of ["开始吧", "执行", "执行吧！", "按计划执行"]) assert.ok(explicit({ source: "interactive", text }));
   for (const text of ["确认", "好的", "不要执行吧", "按计划执行，但不写库"]) assert.ok(!explicit({ source: "interactive", text }));
+});
+
+test('before_agent_start 五阶段常驻注入不超过基线（扣除动态任务摘要）', async t => {
+  const f = await fixture(t);
+  const counts = f.observe();
+  async function check(status, ceiling, executing = false) {
+    const [p] = list();
+    assert.equal(p.status, status);
+    await f.prompt('查看进度');
+    const text = await counts.injection();
+    const task = projectTaskReadModel(p, { current: p, cwd: f.cwd, executing, grant: { cwd: f.cwd, collaboration: false } });
+    const dynamic = summary(p, task);
+    assert.ok(text.includes(dynamic), text);
+    const length = text.length - dynamic.length;
+    assert.ok(length <= ceiling, `${status}: ${length} > ${ceiling}`);
+  }
+  await f.prompt('/plan 导出兼容旧编码');
+  await check('planning', 706);
+  await f.prompt('保存设计', [['plan_document', { kind: 'design', content: '# 设计' }]]);
+  await check('design_pending', 1242);
+  f.answers.push('确认方案并编写实施计划');
+  await f.prompt('提交设计', [['plan_record', { action: 'request_design', scope: '兼容旧编码' }]]);
+  await check('plan_drafting', 1567);
+  f.answers.push('确认计划并执行');
+  const submitted = await f.prompt('提交计划', [['plan_document', { kind: 'plan', content: validPlan() }],
+    ['plan_record', { action: 'propose', scope: '修改 src/app.ts', milestones: ['运行验证'] }]]);
+  assert.ok(submitted.every(r => !r.error), JSON.stringify(submitted));
+  await check('executing', 2406, true);
+  await f.prompt('验证', [['plan_record', { action: 'verify', index: 1, evidence: 'node --test passed' }]]);
+  await check('acceptance_pending', 2524);
 });
 
 test("阶段职责：按阶段裁剪指令，同一目标和决定贯穿设计、计划、执行和验收", async (t) => {
