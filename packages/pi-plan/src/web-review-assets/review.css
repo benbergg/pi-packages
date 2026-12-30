@@ -1470,6 +1470,7 @@ textarea#feedback.error {
   display: none;
 }
 
+.result-banner.design_only,
 .result-banner.approved,
 .result-banner.approved_code_only {
   display: block;

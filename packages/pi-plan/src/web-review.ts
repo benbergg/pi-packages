@@ -57,11 +57,13 @@ export interface ReviewSessionInput {
   closeSummary?: string;
   hasCloseConflicts?: boolean;
   allowCodeOnlyApprove?: boolean;
+  allowDesignOnly?: boolean;
 }
 
 export type WebReviewDecision =
   | { status: "approved"; note?: string }
   | { status: "approved_code_only"; note?: string }
+  | { status: "design_only"; note?: string }
   | { status: "rejected"; reason: string }
   | { status: "cancelled" };
 
@@ -225,7 +227,12 @@ export async function startWebReviewServer(input: ReviewSessionInput): Promise<W
           finish({ status: "approved", ...(reason ? { note: reason } : {}) });
           return;
         }
-        if (verdict === "approved_code_only") {
+        if (verdict === "design_only" && input.stage === "design" && input.allowDesignOnly) {
+          sendJson(res, 200, { ok: true });
+          finish({ status: "design_only", ...(reason ? { note: reason } : {}) });
+          return;
+        }
+        if (verdict === "approved_code_only" && input.stage === "acceptance" && input.allowCodeOnlyApprove) {
           sendJson(res, 200, { ok: true });
           finish({ status: "approved_code_only", ...(reason ? { note: reason } : {}) });
           return;

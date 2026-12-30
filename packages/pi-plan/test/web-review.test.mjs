@@ -16,6 +16,17 @@ const sampleInput = {
   ],
 };
 
+test('仅合资格的设计网页接受独立 design_only 决定', async t => {
+  for (const [stage, allowDesignOnly, expected] of [['plan', true, 400], ['design', false, 400], ['design', true, 200]]) {
+    const srv = await startWebReviewServer({ ...sampleInput, stage, allowDesignOnly });
+    t.after(() => srv.close());
+    const response = await fetch(new URL('api/decision', srv.url), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: srv.token, verdict: 'design_only', reason: '只交付设计' }) });
+    assert.equal(response.status, expected);
+    if (response.ok) assert.deepEqual(await srv.decision, { status: 'design_only', note: '只交付设计' });
+  }
+});
+
 test("renderReviewHtml 转义脚本注入并包含审核上下文与历史记录", () => {
   const html = renderReviewHtml({ ...sampleInput, title: "</script><script>alert(1)</script>" }, "tok-123");
   assert.doesNotMatch(html, /<\/script><script>alert\(1\)<\/script>/);

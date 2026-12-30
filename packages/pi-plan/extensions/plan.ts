@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { estimateTokens, SettingsManager, truncateHead, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type ExtensionToolContext, type ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, SettingsManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type ExtensionToolContext, type ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
   PI_EVENTS,
@@ -50,7 +49,6 @@ import {
   canResumeReviewFix, projectTaskReadModel,
   canStart,
   childrenOf,
-  childResults,
   canSimplify,
   create,
   createChild,
@@ -77,13 +75,16 @@ import {
   type ReviewStage,
   type Workflow,
 } from "../src/state.ts";
-import { acceptance, acceptanceFacts, designConfirmation, directCompletion, executionAuthorization, executionReadiness, formalPlanRequirement } from "../src/actions.ts";
+import { formalPlanRequirement } from "../src/actions.ts";
+import { createAcceptance } from "../src/runtime/acceptance.ts";
+import { checkFormalPlan, createApproval, executionCandidate, type Candidate, executionTitle, planHandoff, proposalLines, ready, teamNotice } from "../src/runtime/approval.ts";
+import { label, nextReviewRound, output } from "../src/runtime/presentation.ts";
 import { createChoices } from "../src/choice.ts";
 import { acceptanceHint, executionHandoff, record, recordSchema, reviewOnly, verifiedSummary } from "../src/record.ts";
 import { confirmsDesign, designConfirmationWithNote, executionRequestWithNote, explicit, instructions, readOnly } from "../src/policy.ts";
 import { category, logEvent, logWarpEvent, recentReport, scorecardReport, sessionReport } from "../src/diagnostics.ts";
-import { findStaleVerifiedMilestones, captureWorkspaceDiffBaseline, collectWorkspaceDiffText, computeWorkspaceDiffFingerprint, formatAcceptanceCard, scanWorkspaceDiff, type WorkspaceDiffScan } from "../src/risk.ts";
-import { planningFiles, describeClose, previewClose, resolveClose, capability, checkWiki, pickWiki, referencesTask, requireWiki, wiki, WikiWriter } from "../src/wiki.ts";
+import { computeWorkspaceDiffFingerprint } from "../src/risk.ts";
+import { planningFiles, previewClose, resolveClose, capability, checkWiki, pickWiki, referencesTask, requireWiki, wiki, WikiWriter } from "../src/wiki.ts";
 import { runWebReview } from "../src/web-review.ts";
 import { pendingDocs, findMissingMilestones, isPlanStale, lintPlanDocument, lintReadability } from "../src/quality.ts";
 
@@ -116,7 +117,6 @@ import {
   type ExtractedLedger,
 } from "../src/ledger.ts";
 const key = "pi-plan";
-const planHandoff = "读取已确认的技术方案，编写并提交实施计划。批准执行前保持只读，propose 必须提供 scope 说明批准后的执行范围与边界，审核通过即直接进入执行。";
 const researchForbidden = RESEARCH_FORBIDDEN_TOOLS;
 const tools: string[] = [...PLAN_TOOLS];
 const guides = {
@@ -126,50 +126,12 @@ const guides = {
   plan: "implementation-plan.md",
 };
 const common = { defaultActive: false, executionMode: "sequential", exposure: "model-only" } as const;
-function output(value: string) {
-  const part = truncateHead(value);
-  return {
-    content: [
-      { type: "text" as const, text: part.content + (part.truncated ? "\n（已截断，请按章节读取）" : "") },
-    ],
-    details: undefined,
-  };
-}
-function label(p: Plan) {
-  if (p.taskName) return p.taskName;
-  const firstLine = p.goal.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? p.goal;
-  const cleaned = firstLine
-    .replace(/^#{1,6}\s*/, "")
-    .replace(/^(?:[-*+]\s+|\d+[.)、]\s+)/, "")
-    .replace(/^(?:目标|需求|任务|主题)\s*[：:]\s*/, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return (cleaned || p.goal.replace(/\s+/g, " ").trim()).slice(0, 38);
-}
 function allowsResearchTool(granted: Set<string>, name: string) {
   if (granted.has(name)) return true;
   for (const tool of granted) {
     if (tool.startsWith("mcp__") && name.startsWith(`${tool}__`)) return true;
   }
   return false;
-}
-const teamNotice = "含成员协作：可开 Tab、建工作树、派工和沟通，主控可按授权范围将预览选定的文件写入主工作区，可能产生额外模型费用。共享目录只读，独立工作树可开发。按任务阶段和工具类别授权，不隔离 Shell、绝对路径、网络或费用。";
-function checkFormalPlan(p: Plan, grantSpec: CapabilityGrant | undefined) {
-  const result = formalPlanRequirement(projectTaskReadModel(p), grantSpec);
-  if (!result.allowed) throw new Error(result.reason);
-}
-
-function executionTitle(
-  p: Plan,
-  cwd: string,
-  scope: string,
-  collaboration = p.collaboration,
-  grantSpec: CapabilityGrant | undefined = p.grantSpec,
-) {
-  checkFormalPlan(p, grantSpec);
-  const grantLine = grantSpec ? `结构化权限边界：${formatCapabilityGrant(grantSpec)}` : undefined;
-  return [`执行计划 · ${label(p)}`, `工作目录：${cwd}`, `范围与影响：${scope}`, ...(grantLine ? [grantLine] : []), ...(collaboration ? [teamNotice] : []),
-    ...proposalLines(p)].join("\n");
 }
 async function checkDocumentCoverage(ctx: ExtensionToolContext, p: Plan) {
   const change = p.changes?.at(-1);
@@ -179,24 +141,14 @@ async function checkDocumentCoverage(ctx: ExtensionToolContext, p: Plan) {
   if (missing.length) throw new Error('正式重议请先用 checkpoint(docImpact) 补登记章节或 unchangedReason：' + missing.map(f => f.path).join('、'));
 }
 
-function proposalLines(p: Plan) {
-  if (p.validation && p.milestones.length === 1) return [`验证：${p.validation}`];
-  const change = p.changes?.at(-1);
-  if (!change?.proposed) return p.milestones.filter(m => !m.evidence).map(m => `• ${m.name}`);
-  return [change.reason, ...p.milestones.map(m => `${change.added.includes(m.name) ? '新增' : change.affected.includes(m.name) ? '复验' : '保留'}：${m.name}`), ...change.dropped.map(n => `移除：${n}`),
-    ...(p.milestones.every(m => m.evidence) ? ['确认后直接待验收，不授予写权限'] : [])];
-}
-function ready(p: Plan) {
-  const task = projectTaskReadModel(p);
-  const result = executionReadiness(task);
-  if (!result.allowed) throw new Error(result.reason + (result.next === "confirm_design" ? p.next : ""));
-  return task;
-}
-
 export default function planExtension(pi: ExtensionAPI) {
   const choices = createChoices(pi);
   const { choose, confirmAction, askQuestion, askQuestions, selectTask } = choices;
   const session = new PlanSessionState();
+  const runtime = { pi, session, get, update, display };
+  const { decide, deferApproval, replaceScope, approveDesign, approvePlan, withdrawSimpleProposal, authorize, executeApproved, startExecution } =
+    createApproval({ ...runtime, prepareStage });
+  const { accept, done } = createAcceptance({ ...runtime, choices, authorize, focus, finish, shouldAutoReview, triggerAutoReview });
   const writer = new WikiWriter();
   const settings = settingsPath();
   const readSettings = readPlanSettings;
@@ -668,9 +620,6 @@ export default function planExtension(pi: ExtensionAPI) {
     if (!absPath) throw new Error(`无法读取 Wiki 文档：${docPath}（已检查：${checked.join("、")}）`);
     return { docPath: absPath, markdown: readFileSync(absPath, "utf8") };
   }
-  function nextReviewRound(p: Plan, stage: ReviewStage) {
-    return (p.reviews?.filter((r) => r.stage === stage).length ?? 0) + 1;
-  }
   function rejectReview(ctx: ExtensionContext, p: Plan, stage: ReviewStage, reason: string) {
     session.askCountThisTurn = 0;
     const next = structuredClone(p);
@@ -682,91 +631,6 @@ export default function planExtension(pi: ExtensionAPI) {
     }
     update(ctx, next, `${stage}_rejected`);
     return entry;
-  }
-  function approveDesign(ctx: ExtensionContext, p: Plan, message: string, note?: string) {
-    const result = designConfirmation(projectTaskReadModel(p));
-    if (!result.allowed) throw new Error(result.reason);
-    session.researchGrant = undefined;
-    session.advisoryGrant = undefined;
-    clearAdvisoryState(p.id);
-    const skipCompact = Boolean(p.hasExecuted);
-    const next = structuredClone(p);
-    recordReview(next, "design", "approved", note);
-    delete next.replanFocus;
-    next.status = "plan_drafting";
-    next.next = planHandoff;
-    update(ctx, next, "design_approved");
-    return !skipCompact && prepareStage(ctx, message);
-  }
-  function approvePlan(ctx: ExtensionContext, p: Plan) {
-    if (ready(p).execution.confirmOnly) {
-      const approved = structuredClone(p);
-      recordReview(approved, 'plan', 'approved');
-      session.revokeExecution();
-      update(ctx, { ...approved, status: 'acceptance_pending', next: '计划已确认，无剩余实施项，请核对交付证据' }, 'plan_approved');
-      return;
-    }
-    update(ctx, { ...p, status: "ready", next: "" });
-  }
-  function withdrawSimpleProposal(ctx: ExtensionContext, p: Plan) {
-    update(ctx, { ...p, status: 'planning', milestones: [], scope: undefined, grantSpec: undefined,
-      collaboration: undefined, validation: undefined, next: '根据意见调整后重新提交' });
-  }
-
-  function authorize(
-    ctx: ExtensionContext,
-    source: "input" | "dialog" | "command",
-    message: string,
-    scope = get().scope,
-    collaboration = false,
-    reviewNote?: string,
-    grantSpec: CapabilityGrant | undefined = source === 'dialog' ? undefined : get().grantSpec,
-  ) {
-    const p = get();
-    const result = executionAuthorization(projectTaskReadModel(p), scope, grantSpec);
-    if (!result.allowed) {
-      if (result.next === "accept") {
-        approvePlan(ctx, p);
-        ctx.ui.notify(result.reason, 'info');
-      } else if (result.next === "provide_scope") pi.sendUserMessage(result.reason);
-      else throw new Error(result.reason + (result.next === "confirm_design" ? p.next : ""));
-      return true;
-    }
-    if (p.storage === "wiki" && p.taskId) requireWiki(pi);
-    const firstExecution = !p.hasExecuted;
-    const next = structuredClone(p);
-    if (p.status === "approval_pending") recordReview(next, "plan", "approved", reviewNote);
-    if (p.status === "acceptance_pending" && next.autoReviewed) delete next.autoReviewed.execution;
-    next.scope = scope;
-    next.grantSpec = grantSpec;
-    next.collaboration = collaboration;
-    delete next.replanFocus;
-    next.status = "executing";
-    next.hasExecuted = true;
-    next.next = "";
-    if (!next.executionBaseline) {
-      const baseline = captureWorkspaceDiffBaseline(ctx.cwd);
-      if (baseline) next.executionBaseline = baseline;
-    }
-    update(ctx, next, "plan_approved");
-    session.authorize({ cwd: ctx.cwd, collaboration, ...(grantSpec ? { grantSpec } : {}) });
-    logEvent(ctx, p, "authorization", source);
-    display(ctx);
-    return firstExecution && !!p.documents.plan && prepareStage(ctx, message);
-  }
-  function executeApproved(
-    ctx: ExtensionContext,
-    scope: string,
-    collaboration = false,
-    reviewNote?: string,
-    grantSpec?: CapabilityGrant,
-  ) {
-    const noteLine = reviewNote ? `\n审核附注：${reviewNote}` : "";
-    const grantLine = grantSpec ? `\n结构化权限边界：${formatCapabilityGrant(grantSpec)}` : "";
-    if (authorize(ctx, "dialog", `已确认的执行范围：${scope}${grantLine}${noteLine}`, scope, collaboration, reviewNote, grantSpec))
-      return { ...output(get().status === 'acceptance_pending' ? '计划已确认，进入待验收，未授予写权限。' : '已授权，等待阶段压缩后继续。'), terminate: true };
-    const verifyHint = get().validation ? `\n验证：${get().validation}，用 verify(index:1,evidence:实际结果) 记录。` : '';
-    return output(`用户已授权：${scope}${grantLine}${noteLine}${verifyHint}\n已切换到执行模式。${executionHandoff}超范围先暂停重议，未授权的外发、额外费用或不可逆操作须另行确认。`);
   }
   function finish(ctx: ExtensionContext, p: Plan) {
     clearAdvisoryState(p.id);
@@ -830,25 +694,26 @@ export default function planExtension(pi: ExtensionAPI) {
           !p.questions.length &&
           p.documents.design
         ) {
-          const choice = await choose(
+          const choice = await decide(ctx, p, () => choose(
             ctx,
             `确认技术方案并附带以下说明进入实施计划编写？\n${e.text.trim()}`,
             ["确认方案并附带说明继续", "仅作为反馈，暂不确认方案"],
             "permission",
-          );
+          ));
           if (session.current !== p || !ctx.isIdle()) return;
           if (choice === "确认方案并附带说明继续" && approveDesign(ctx, p, e.text)) return { action: "handled" };
         } else if (explicit(e) && (p.status === "design_pending" || canStart(p) || canResumeReviewFix(p))) {
-          if (authorize(ctx, "input", e.text)) return { action: "handled" };
+          if (authorize(ctx, "input", e.text, { ...executionCandidate(p), collaboration: false })) return { action: "handled" };
         } else if (executionRequestWithNote(e) && (canStart(p) || canResumeReviewFix(p)) && ctx.hasUI && p.scope) {
-          const choice = await choose(
+          const candidate = executionCandidate(p);
+          const choice = await decide(ctx, p, () => choose(
             ctx,
-            `${executionTitle(p, ctx.cwd, p.scope)}\n附带说明：${e.text.trim()}`,
+            `${executionTitle(p, ctx.cwd, candidate)}\n附带说明：${e.text.trim()}`,
             ["确认并附带说明执行", "仅作为消息，暂不授权"],
             "permission",
-          );
+          ));
           if (session.current !== p || !ctx.isIdle()) return;
-          if (choice === "确认并附带说明执行" && authorize(ctx, "input", e.text, p.scope, p.collaboration))
+          if (choice === "确认并附带说明执行" && authorize(ctx, "input", e.text, candidate))
             return { action: "handled" };
         }
       } catch (err) {
@@ -1114,55 +979,7 @@ export default function planExtension(pi: ExtensionAPI) {
       return output(await review(pi, ctx, get()));
     },
   });
-  async function openWebAcceptance(
-    ctx: ExtensionContext,
-    p: Plan,
-    diffScan?: WorkspaceDiffScan,
-    closeSummary?: string,
-    hasCloseConflicts = false,
-  ) {
-    let docPath = p.documents.report ?? p.documents.plan ?? p.documents.design ?? ctx.cwd;
-    let markdown = "";
-    if (p.documents.report) {
-      try {
-        if (p.storage === "local") {
-          markdown = existsSync(p.documents.report) ? readFileSync(p.documents.report, "utf8") : "";
-        } else if ("executeTool" in ctx && typeof ctx.executeTool === "function") {
-          const res = await wiki(ctx as ExtensionToolContext, "wiki_get", { path: p.documents.report });
-          const details = res.details as { body?: unknown } | undefined;
-          markdown = typeof details?.body === "string" ? details.body : res.content;
-        } else {
-          const { absPath } = await resolveWikiDocPath(p.documents.report, ctx.cwd);
-          if (absPath) markdown = readFileSync(absPath, "utf8");
-        }
-      } catch {
-        markdown = "";
-      }
-    }
-    if (!markdown.trim()) {
-      markdown = `# 交付验收摘要 · ${label(p)}\n\n${summary(p)}`;
-    }
-    const diffBundle = collectWorkspaceDiffText(ctx.cwd);
-    const riskSummary = formatAcceptanceCard(p, diffScan, computeWorkspaceDiffFingerprint(ctx.cwd));
-    return runWebReview(ctx, {
-      stage: "acceptance",
-      round: nextReviewRound(p, "acceptance"),
-      title: label(p),
-      goal: p.goal,
-      docPath,
-      markdown,
-      scope: p.scope,
-      milestones: p.milestones.map((m) => `${m.evidence ? "✓" : "○"} ${m.name}`),
-      decisions: p.decisions,
-      history: p.reviews,
-      diffText: diffBundle?.diffText ?? "",
-      riskSummary,
-      closeSummary,
-      hasCloseConflicts,
-      allowCodeOnlyApprove: true,
-    });
-  }
-  async function openWebReviewForStage(ctx: ExtensionContext, p: Plan, stage: ReviewStage, scope?: string) {
+  async function openWebReviewForStage(ctx: ExtensionContext, p: Plan, stage: ReviewStage, scope?: string, candidate = executionCandidate(p)) {
     const { docPath, markdown } = await readDocForReview(ctx, p, stage);
     return runWebReview(ctx, {
       stage,
@@ -1171,11 +988,11 @@ export default function planExtension(pi: ExtensionAPI) {
       goal: p.goal,
       docPath,
       markdown,
-      scope: scope ?? p.scope,
+      scope: stage === "plan" ? [candidate.scope, candidate.grantSpec && formatCapabilityGrant(candidate.grantSpec)].filter(Boolean).join("\n") : scope ?? p.scope,
       milestones: stage === "plan" ? p.milestones.filter((m) => !m.evidence).map((m) => m.name) : undefined,
       decisions: p.decisions,
       history: p.reviews,
-      collaborationNotice: stage === "plan" && p.collaboration ? teamNotice : undefined,
+      collaborationNotice: stage === "plan" && candidate.collaboration ? teamNotice : undefined,
     });
   }
   async function promptDesignApproval(ctx: ExtensionToolContext, p: Plan, scope: string) {
@@ -1184,39 +1001,17 @@ export default function planExtension(pi: ExtensionAPI) {
     }
     if (!ctx.hasUI) return output('可回复“确认方案”继续，或提出修改意见。');
     const deepLabel = hasWarp() ? deepReviewOptionLabel() : undefined;
-    const answer = await askQuestion(ctx, `技术方案 · ${label(p)}\n${scope}\n${p.documents.design}`, [
-      "在网页中查看并审核",
-      "确认方案并编写实施计划",
-      "独立评审方案",
-      ...(deepLabel ? [deepLabel] : []),
-      "调整方案",
-      "暂不继续",
-    ]);
-    if (answer?.text !== undefined) {
+    const answer = await decide(ctx, p, () => choices.chooseDesign(ctx, `技术方案 · ${label(p)}\n${scope}\n${p.documents.design}`, false, deepLabel, true));
+    if (answer.id === "feedback") {
       logEvent(ctx, p, "interaction", "design", "adjust");
       return output(`用户提出以下意见（未确认方案，不授权执行），请回应并在必要时修订技术方案后重新发起确认：\n${answer.text}`);
     }
-    const choice = answer?.selected[0];
-    logEvent(
-      ctx,
-      p,
-      "interaction",
-      "design",
-      choice === "在网页中查看并审核"
-        ? "web_review"
-        : choice === "确认方案并编写实施计划"
-          ? "approve"
-          : choice === "独立评审方案"
-            ? "review"
-            : deepLabel && choice === deepLabel
-              ? "deep_review"
-              : choice === "调整方案"
-                ? "adjust"
-                : "cancel",
-    );
-    if (choice === "在网页中查看并审核") {
+    const choice = answer.id;
+    const events = { web: 'web_review', continue: 'approve', design_only: 'approve_design', review: 'review', deep: 'deep_review', adjust: 'adjust', defer: 'cancel' };
+    logEvent(ctx, p, "interaction", "design", events[choice]);
+    if (choice === "web") {
       if (session.current !== p) throw new Error("规划已变化，请重新核对技术方案");
-      const res = await openWebReviewForStage(ctx, p, "design", scope);
+      const res = await decide(ctx, p, () => openWebReviewForStage(ctx, p, "design", scope));
       if (session.current !== p) throw new Error("规划已变化，请重新核对技术方案");
       if (res.status === "approved") {
         logEvent(ctx, p, "interaction", "design", "approve");
@@ -1229,32 +1024,32 @@ export default function planExtension(pi: ExtensionAPI) {
         const entry = rejectReview(ctx, p, "design", res.reason);
         return output(`技术方案第 ${entry.round} 轮审核未通过（已退回规划中，未确认方案，不授权执行），请根据以下审核意见修订技术方案后重新发起确认：\n${res.reason}`);
       }
-      session.gateBlockedThisTurn = true;
+      deferApproval();
       return output("保留方案，暂不继续，不再追问。");
     }
-    if (choice === "独立评审方案") {
+    if (choice === "review") {
       if (session.current !== p) throw new Error("规划已变化，请重新核对技术方案");
       const report = await review(pi, ctx, p);
       return output(
         `独立评审结果（尚未确认方案，不编写实施计划）：\n\n${report}\n\n请向用户展示以上评审结论；若有阻断级问题，先按结论修订技术方案再重新发起 request_design，无阻断问题则展示结论后直接调用 request_design 返回原方案确认面板，不另行询问。`,
       );
     }
-    if (deepLabel && choice === deepLabel) {
+    if (choice === "deep") {
       if (session.current !== p) throw new Error("规划已变化，请重新核对技术方案");
       return output(grantDeepReview(ctx, p, "design"));
     }
-    if (choice === "调整方案") {
+    if (choice === "adjust") {
       const feedback = (await ctx.ui.input("请输入对技术方案的调整意见（留空则由对话补充）：", undefined, { signal: ctx.signal }))?.trim();
       if (feedback) {
         logEvent(ctx, p, "interaction", "design", "reject");
         const entry = rejectReview(ctx, p, "design", feedback);
         return output(`技术方案第 ${entry.round} 轮审核未通过（已退回规划中，未确认方案，不授权执行），请根据以下审核意见修订技术方案后重新发起确认：\n${feedback}`);
       }
-      session.gateBlockedThisTurn = true;
+      deferApproval();
       return output("等待用户补充调整意见，本轮不再追问。");
     }
-    if (choice !== "确认方案并编写实施计划") {
-      session.gateBlockedThisTurn = true;
+    if (choice !== "continue") {
+      deferApproval();
       return output("保留方案，暂不继续，不再追问。");
     }
     if (session.current !== p) throw new Error("规划已变化，请重新核对技术方案");
@@ -1377,291 +1172,7 @@ export default function planExtension(pi: ExtensionAPI) {
         if (pickedIdx >= 0) return spawnAndQueue(pickedIdx);
         return output(`已保存 ${workstreams.length} 个子块拆解清单。`);
       }
-      if (u.action === "accept") {
-        if (session.gateBlockedThisTurn) throw new Error("本轮已暂缓或仅通过代码验收，不再发起验收。");
-        let p = get();
-        const children = childResults(p);
-        const facts = acceptanceFacts(session.readModel(p, ctx.cwd), children);
-        const eligibility = acceptance(facts, u.gapNotes);
-        if (!eligibility.allowed) throw new Error(eligibility.reason);
-        const { aggregate, researchOnly, gaps, partial } = facts;
-        const gapNotes = children.gaps.length ? { ...u.gapNotes, ...Object.fromEntries(children.gaps.map(g => [g.name, g.note])) } : u.gapNotes;
-        const currentFp = researchOnly ? undefined : computeWorkspaceDiffFingerprint(ctx.cwd);
-        const stale = findStaleVerifiedMilestones(p, currentFp);
-        if (stale.length) throw new Error(`验证后代码已变：${stale.join('、')}。请补验，或 verify(reuse) 说明无关依据`);
-        if (!researchOnly && shouldAutoReview(p, "execution", ctx.cwd)) {
-          return output(triggerAutoReview(ctx, p, "execution"));
-        }
-        if (!ctx.hasUI) return output("请在回复中确认验收并结项");
-        const finalOption = gaps.length ? "接受以上遗留并结项（不计为通过）" : "验收并结项并应用以上变更";
-        const iterateOption = "验收归档并开启下一轮迭代规划";
-        const codeOnlyOption = "通过代码验收（暂不归档，可继续提交/联调）";
-        const feedbackOption = "提出修改意见并补修";
-        const webOption = "在网页中查看交付与 Diff 并验收";
-        const verified = p.milestones.filter((m) => m.evidence).length;
-        if (u.verdict || u.verdictNote) {
-          const withVerdict = structuredClone(p);
-          withVerdict.charter = {
-            ...(withVerdict.charter ?? {}),
-            ...(u.verdict ? { verdict: u.verdict } : {}),
-            ...(u.verdictNote?.trim() ? { verdictNote: u.verdictNote.trim() } : {}),
-          };
-          const keepExec = session.executing;
-          update(ctx, withVerdict);
-          if (keepExec) {
-            session.executing = true;
-            display(ctx);
-          }
-          p = withVerdict;
-        }
-        const canContinueIterate = p.charter?.verdict === "iterate" && !p.taskId;
-        if (p.taskId) requireWiki(pi);
-        const preview = p.taskId ? await previewClose(ctx, p.taskId) : undefined;
-        const conflictCount = preview?.conflicts?.length ?? 0;
-        const hasConflicts = conflictCount > 0;
-        const closeOption = hasConflicts ? "继续处理归档冲突（尚未批准写入）" : finalOption;
-        const options = aggregate ? [closeOption, '暂不结项'] : partial ? [closeOption, feedbackOption, '回到执行模式补充验证', '暂不结项'] : researchOnly
-          ? [...(canContinueIterate ? [iterateOption] : []), closeOption, "暂不结项"]
-          : [
-              ...(canContinueIterate ? [iterateOption] : []),
-              webOption,
-              closeOption,
-              codeOnlyOption,
-              feedbackOption,
-              "回到执行模式补充验证",
-              "暂不结项",
-            ];
-        const diffScan = researchOnly ? undefined : scanWorkspaceDiff(ctx.cwd, p.executionBaseline);
-        function checkDelivery() {
-          if (children.lines.length && children.lines.join('\n') !== childResults(p).lines.join('\n')) throw new Error('子规划结果已变化，请重新核对后验收');
-          if (session.current !== p || (!researchOnly && currentFp !== computeWorkspaceDiffFingerprint(ctx.cwd))) throw new Error('交付已变化，请重新核对后验收');
-        }
-        const head = [
-          `验收并结项 · ${label(p)}`,
-          ...(aggregate ? ['子规划汇总验收'] : [p.goal !== label(p) ? p.goal : '', ...children.lines]),
-          aggregate ? '' : researchOnly ? "纯调研结项（无实施里程碑）" : p.validation ? `验证要求：${p.validation}` : `里程碑 ${verified}/${p.milestones.length} 已验证`,
-        ];
-        let nextOps: string | undefined;
-        let closeContent: string | undefined;
-        let body = aggregate ? children.lines.join('\n') : researchOnly ? summary(p) : formatAcceptanceCard({ ...p, gapNotes }, diffScan, currentFp);
-        if (preview && p.taskId) {
-          if (hasConflicts) {
-            closeContent = `有 ${conflictCount} 处归档目标冲突，仅结项时需要处理。`;
-          } else {
-            const resolved = describeClose(p.taskId, preview.recommendedActions);
-            nextOps = resolved.ops;
-            closeContent = resolved.content;
-          }
-          if (!hasConflicts) body += "\n" + closeContent;
-        }
-        const deferAcceptance = () => {
-          session.gateBlockedThisTurn = true;
-          if (partial) session.revokeExecution();
-          else session.pauseExecution();
-          display(ctx);
-          return output(partial ? "未通过项已保留，暂停执行，未归档。" : "保持待验收只读，未归档。");
-        };
-        const finalizeArchive = async (plan: Plan, note?: string) => {
-          checkDelivery();
-          if (hasConflicts && plan.taskId && preview) {
-            const resolved = await resolveClose(ctx, plan.taskId, choices, preview);
-            if (!resolved) return deferAcceptance();
-            const decision = await choose(ctx, [...head, body, resolved.content].join("\n"), [finalOption, "暂不结项"], "permission");
-            checkDelivery();
-            logEvent(ctx, plan, "interaction", "accept", decision === finalOption ? "approve" : "defer");
-            if (decision !== finalOption) return deferAcceptance();
-            nextOps = resolved.ops;
-          }
-          const done = structuredClone(plan);
-          if (!researchOnly || aggregate) {
-            recordReview(done, 'acceptance', 'approved', partial ? `接受遗留（不计为通过）：${gaps.join('、')}` : note);
-            done.gapNotes = gapNotes;
-            if (!aggregate && done.taskId) done.acceptedBaseline = currentFp ?? null;
-            if (partial) delete done.codeAccepted;
-          }
-          done.status = "completed";
-          done.acceptedGaps = gaps;
-          done.next = "";
-          update(ctx, done, "accepted");
-          if (!done.taskId) {
-            finish(ctx, get());
-            session.justArchived = true;
-            return output("已验收并归档本地规划。");
-          }
-          session.closing = true;
-          session.previewed = true;
-          session.previewOps = nextOps;
-          return output(
-            `已确认验收。调用 wiki_task_close_apply：taskId=${done.taskId}，actions 按以下最终坐标填写，taskId 仅传顶层，单来源可省 sourceDocs，保留多来源并补充提炼正文；无动作传 []：\n${nextOps}`,
-          );
-        };
-        const acceptCodeOnly = (plan: Plan, note?: string) => {
-          checkDelivery();
-          session.gateBlockedThisTurn = true;
-          const next = structuredClone(plan);
-          recordReview(next, "acceptance", "approved", note || "代码验收通过（暂不归档）");
-          next.codeAccepted = true;
-          next.status = "acceptance_pending";
-          next.next = "代码验收已通过（暂未归档），可按约定完成提交/推送或联调后再次调用 plan_record accept 结项归档";
-          const keepExec = session.grant?.cwd === ctx.cwd;
-          update(ctx, next, "code_accepted");
-          if (keepExec) {
-            session.executing = true;
-            display(ctx);
-          }
-          return output(
-            `已通过代码验收${note ? `（附注：${note}）` : ""}，任务暂未归档。可按约定继续提交/推送或联调；全部收尾后再次调用 plan_record accept 完成结项归档。`,
-          );
-        };
-        const reenterForFeedback = async (plan: Plan, feedback: string) => {
-          const next = structuredClone(plan);
-          const entry = recordReview(next, "acceptance", "rejected", feedback);
-          if (session.grant?.cwd === ctx.cwd) {
-            session.executing = true;
-            update(ctx, next, "acceptance_rejected");
-            display(ctx);
-            return output(
-              `代码验收第 ${entry.round} 轮提出以下修改意见，已进入执行模式，请按原执行范围原地补修并复验（无需修改实施计划，verify 用 affected 标明全部补修项）：\n${feedback}`,
-            );
-          }
-          update(ctx, next, "acceptance_rejected");
-          if (next.scope && !reviewOnly(next.scope)) {
-            const reconfirm = await choose(
-              ctx,
-              executionTitle(next, ctx.cwd, next.scope, !!next.collaboration),
-              ["确认并执行", "暂不执行"],
-              "permission",
-            );
-            if (session.current !== next) throw new Error("规划已变化，请重新核对执行范围");
-            if (reconfirm === "确认并执行") {
-              authorize(ctx, 'dialog', feedback, next.scope, next.collaboration, undefined, next.grantSpec);
-              return output(
-                `代码验收第 ${entry.round} 轮提出以下修改意见，已重新核对范围并进入执行模式，请原地补修并复验（无需修改实施计划，verify 用 affected 标明全部补修项）：\n${feedback}`,
-              );
-            }
-            session.gateBlockedThisTurn = true;
-            return output(`代码验收第 ${entry.round} 轮修改意见已记录，但暂未恢复执行授权（保持只读）：\n${feedback}`);
-          }
-          return output(
-            `代码验收第 ${entry.round} 轮提出以下修改意见，当前会话无原授权，请用 plan_record request_execution 核对范围后原地补修，verify 用 affected 标明全部补修项：\n${feedback}`,
-          );
-        };
-        const finalizeArchiveAndIterate = (plan: Plan) => {
-          checkDelivery();
-          const done = structuredClone(plan);
-          if (!researchOnly) recordReview(done, "acceptance", "approved");
-          done.status = "completed";
-          done.acceptedGaps = gaps;
-          done.next = "";
-          update(ctx, done, "accepted");
-          finish(ctx, get());
-          const archivedDocs = Object.entries(done.documents).map(
-            ([k]) => `${k}: ${join(dir(done.id, true), `${k}.md`)}`,
-          );
-          const nextGoal = done.charter?.verdictNote
-            ? `继续迭代（承接 ${label(done)}）：${done.charter.verdictNote}`
-            : `继续迭代：${done.goal}`;
-          const nextPlan = create(nextGoal, ctx.cwd, done.storage);
-          nextPlan.depth = done.depth;
-          nextPlan.originalGoal = done.originalGoal ?? done.goal;
-          nextPlan.decisions = [
-            `承接上轮验收结论（继续迭代）：${done.charter?.verdictNote ?? done.goal}`,
-            ...(archivedDocs.length ? [`上轮归档参考文档：${archivedDocs.join("；")}`] : []),
-          ];
-          nextPlan.next = "围绕上轮未验证项或下一阶段目标，先明确本轮范围再进入设计";
-          save(nextPlan);
-          focus(ctx, nextPlan);
-          return output(
-            `已验收并归档上轮规划，并自动开启下一轮迭代规划（${nextPlan.id.slice(0, 8)}，当前只读规划中）。请先与用户确认本轮迭代范围，再按规范编写技术方案。`,
-          );
-        };
-        const choice = await choose(ctx, [...head, body, hasConflicts ? closeContent : ""].filter(Boolean).join("\n"), options, "permission");
-        logEvent(
-          ctx,
-          p,
-          "interaction",
-          "accept",
-          choice === iterateOption
-            ? "approve_iterate"
-            : choice === webOption
-              ? "web_accept"
-              : choice === closeOption
-                ? hasConflicts ? "resolve_conflicts" : "approve"
-                : choice === codeOnlyOption
-                  ? "approve_code_only"
-                  : choice === feedbackOption
-                    ? "adjust"
-                    : choice === "回到执行模式补充验证"
-                      ? "reverify"
-                      : "defer",
-          diffScan?.assessment.level,
-        );
-        if (session.current !== p) throw new Error("规划已变化，请重新核对");
-        if ((partial || aggregate) && choice && !options.includes(choice)) throw new Error('存在遗留，不能标记通过');
-        if (choice === iterateOption) {
-          return finalizeArchiveAndIterate(p);
-        }
-        if (choice === webOption) {
-          const res = await openWebAcceptance(ctx, p, diffScan, closeContent, hasConflicts);
-          if (session.current !== p) throw new Error("规划已变化，请重新核对");
-          if (res.status === "approved") {
-            logEvent(ctx, p, "interaction", "accept", hasConflicts ? "resolve_conflicts" : "approve", diffScan?.assessment.level);
-            return finalizeArchive(p, res.note);
-          }
-          if (res.status === "approved_code_only") {
-            logEvent(ctx, p, "interaction", "accept", "approve_code_only", diffScan?.assessment.level);
-            return acceptCodeOnly(p, res.note);
-          }
-          if (res.status === "rejected") {
-            logEvent(ctx, p, "interaction", "accept", "reject", diffScan?.assessment.level);
-            return reenterForFeedback(p, res.reason);
-          }
-          return deferAcceptance();
-        }
-        if (choice === codeOnlyOption) {
-          return acceptCodeOnly(p);
-        }
-        if (choice === feedbackOption) {
-          const feedback = (
-            await ctx.ui.input("请输入代码修改意见（将原地补修并复验，不修改实施计划）：", undefined, { signal: ctx.signal })
-          )?.trim();
-          if (feedback) return reenterForFeedback(p, feedback);
-          session.gateBlockedThisTurn = true;
-          return output("等待用户补充修改意见，本轮不再追问。");
-        }
-        if (choice !== closeOption && choice !== "回到执行模式补充验证") {
-          return deferAcceptance();
-        }
-        if (choice === "回到执行模式补充验证") {
-          const next = structuredClone(p);
-          next.status = "executing";
-          if (next.autoReviewed) delete next.autoReviewed.execution;
-          if (session.grant?.cwd === ctx.cwd) {
-            session.executing = true;
-            update(ctx, next);
-            display(ctx);
-            return output("已回到执行模式，范围与决策不变；补充验证后用 plan_record verify 记录。");
-          }
-          update(ctx, next);
-          if (next.scope && !reviewOnly(next.scope)) {
-            const reconfirm = await choose(
-              ctx,
-              executionTitle(next, ctx.cwd, next.scope, !!next.collaboration),
-              ["确认并执行", "暂不执行"],
-              "permission",
-            );
-            if (session.current !== next) throw new Error("规划已变化，请重新核对执行范围");
-            if (reconfirm === "确认并执行") {
-              authorize(ctx, 'dialog', '补充验证', next.scope, next.collaboration, undefined, next.grantSpec);
-              return output("已重新核对范围并回到执行模式，补充验证后用 plan_record verify 记录。");
-            }
-            session.gateBlockedThisTurn = true;
-            return output("暂不执行，保持只读；如需恢复执行可调用 plan_record request_execution 或按 F6。");
-          }
-          return output("当前会话没有原授权，保持只读，请用 plan_record request_execution 提供执行范围后恢复执行。");
-        }
-        return finalizeArchive(p);
-      }
+      if (u.action === "accept") return accept(ctx, u);
       if (u.action === "request_research") {
         if (session.gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
         const p = get();
@@ -1729,27 +1240,27 @@ export default function planExtension(pi: ExtensionAPI) {
         }
         return promptDesignApproval(ctx, p, u.scope);
       }
-      const confirmExecution = async (scope: string, collaboration?: boolean, grantSpec?: CapabilityGrant) => {
+      const confirmExecution = async (proposal: Candidate) => {
         const p = get();
-        const candidate = { ...p, scope, grantSpec, collaboration };
-        const title = executionTitle(candidate, ctx.cwd, scope);
+        const candidate = executionCandidate(proposal);
+        const title = executionTitle(p, ctx.cwd, candidate);
         if (!ctx.hasUI) {
-          session.gateBlockedThisTurn = true;
-          update(ctx, candidate);
+          deferApproval();
+          update(ctx, { ...p, ...candidate });
           return output(`${title}\n尚未授权。请展示上述范围，邀请用户回复“按计划执行”。`);
         }
         const options = ['确认并执行', '调整方案', '暂不执行'];
-        const choice = await choose(ctx, title, options, 'permission');
+        const choice = await decide(ctx, p, () => choose(ctx, title, options, 'permission'));
         logEvent(ctx, p, 'interaction', 'execution', choice ? `option_${options.indexOf(choice) + 1}` : 'cancel');
         if (session.current !== p) throw new Error('规划已变化，请重新核对执行范围');
-        if (choice === '确认并执行') return executeApproved(ctx, scope, collaboration, undefined, grantSpec);
+        if (choice === '确认并执行') return executeApproved(ctx, candidate);
         if (choice !== '调整方案') {
-          session.gateBlockedThisTurn = true;
+          deferApproval();
           return output('暂不执行，保留计划并停止，不再追问。');
         }
         if (!p.hasExecuted && !p.documents.plan && !p.documents.design) withdrawSimpleProposal(ctx, p);
         const feedback = (await ctx.ui.input('请输入调整意见（留空则由对话补充）：', undefined, { signal: ctx.signal }))?.trim();
-        if (!feedback) session.gateBlockedThisTurn = true;
+        if (!feedback) deferApproval();
         return output(feedback ? `未授权执行，请根据以下意见调整后重新申请：\n${feedback}` : '未授权，等待用户补充意见，本轮不再追问。');
       };
       if (u.action === "request_execution") {
@@ -1759,11 +1270,9 @@ export default function planExtension(pi: ExtensionAPI) {
         if (!u.scope || reviewOnly(u.scope)) throw new Error("scope 只写批准后允许执行的操作、影响和停止点，不能填仅审阅计划、不执行");
         if (session.executing) {
           if (!u.replaceScope) throw new Error("已在执行中。原计划不变，仅更换授权请用 request_execution 并传 replaceScope:true；修改计划才用 replan");
-          session.revokeExecution();
-          p = { ...p, status: p.milestones.some((m) => !m.evidence) ? "ready" : "acceptance_pending", scope: undefined, grantSpec: undefined, collaboration: undefined, next: "" };
-          update(ctx, p);
+          replaceScope(ctx, p);
         }
-        return confirmExecution(u.scope, u.collaboration, u.grantSpec);
+        return confirmExecution(u);
       }
       if ((u.action === "ask" || u.action === "set_goal") && session.advisoryGrant) {
         const pending = session.pendingAdvisoryMembers();
@@ -1908,16 +1417,17 @@ export default function planExtension(pi: ExtensionAPI) {
         return output(`${verifiedSummary(p)}\n\n${triggerAutoReview(ctx, p, "execution")}`);
       }
       if (u.action === 'propose' && u.lightweight && p.scope && canStart(p))
-        return confirmExecution(p.scope, p.collaboration, p.grantSpec);
+        return confirmExecution(p);
       if (u.action !== "propose" || u.lightweight || !ctx.hasUI || !canStart(p)) return output(`${result}${goalAuditSuffix}${budgetWarningSuffix}`);
       if (shouldAutoReview(p, "plan")) {
         return output(triggerAutoReview(ctx, p, "plan"));
       }
-      const grantLine = p.grantSpec ? `结构化权限边界：${formatCapabilityGrant(p.grantSpec)}` : undefined;
+      const candidate = executionCandidate(p);
+      const grantLine = candidate.grantSpec ? `结构化权限边界：${formatCapabilityGrant(candidate.grantSpec)}` : undefined;
       const title = [`${isBugfix(p) ? "Bug 修复单评审" : "实施计划评审"} · ${label(p)}`, p.documents.plan, `工作目录：${ctx.cwd}`,
-        `范围与影响：${p.scope}`,
+        `范围与影响：${candidate.scope}`,
         ...(grantLine ? [grantLine] : []),
-        ...(p.collaboration ? [teamNotice] : []),
+        ...(candidate.collaboration ? [teamNotice] : []),
         ...proposalLines(p)].join("\n");
       const deepLabel = hasWarp() ? deepReviewOptionLabel() : undefined;
       const options = [
@@ -1928,7 +1438,7 @@ export default function planExtension(pi: ExtensionAPI) {
         "提出修改意见",
         "稍后评审",
       ];
-      const choice = await choose(ctx, title, options, "permission");
+      const choice = await decide(ctx, p, () => choose(ctx, title, options, "permission"));
       logEvent(
         ctx,
         p,
@@ -1948,21 +1458,21 @@ export default function planExtension(pi: ExtensionAPI) {
       );
       if (session.current !== p) throw new Error("规划已变化，请重新核对实施计划");
       if (choice === "在网页中查看并审核") {
-        const res = await openWebReviewForStage(ctx, p, "plan");
+        const res = await decide(ctx, p, () => openWebReviewForStage(ctx, p, "plan", undefined, candidate));
         if (session.current !== p) throw new Error("规划已变化，请重新核对实施计划");
         if (res.status === "approved" && p.scope) {
           logEvent(ctx, p, "interaction", "plan_review", "approve");
-          return executeApproved(ctx, p.scope, p.collaboration, res.note, p.grantSpec);
+          return executeApproved(ctx, candidate, res.note);
         }
         if (res.status === "rejected") {
           logEvent(ctx, p, "interaction", "plan_review", "reject");
           const entry = rejectReview(ctx, p, "plan", res.reason);
           return output(`实施计划第 ${entry.round} 轮审核未通过（已退回实施计划编写中，未授权执行），请根据以下审核意见修订实施计划后重新调用 plan_record propose 提交审核：\n${res.reason}`);
         }
-        session.gateBlockedThisTurn = true;
+        deferApproval();
         return output(`${result}，暂缓评审，保持只读，不再追问。`);
       }
-      if (choice === "确认计划并执行" && p.scope) return executeApproved(ctx, p.scope, p.collaboration, undefined, p.grantSpec);
+      if (choice === "确认计划并执行" && p.scope) return executeApproved(ctx, candidate);
       if (choice === "独立评审计划") {
         const report = await review(pi, ctx, p);
         return output(
@@ -1979,10 +1489,10 @@ export default function planExtension(pi: ExtensionAPI) {
           const entry = rejectReview(ctx, p, "plan", feedback);
           return output(`实施计划第 ${entry.round} 轮审核未通过（已退回实施计划编写中，未授权执行），请根据以下审核意见修订实施计划后重新调用 plan_record propose 提交审核：\n${feedback}`);
         }
-        session.gateBlockedThisTurn = true;
+        deferApproval();
         return output("计划待修改，等待用户补充意见，本轮不再追问。");
       }
-      session.gateBlockedThisTurn = true;
+      deferApproval();
       return output(`${result}，暂缓评审，保持只读，不再追问。`);
     },
   });
@@ -2324,14 +1834,8 @@ export default function planExtension(pi: ExtensionAPI) {
     },
   });
 
-  function startExecution(ctx: ExtensionContext, collaboration = false, reviewNote?: string) {
-    const message = reviewNote
-      ? `只在本次授权范围内执行并验证，到约定停止点即停。审核附注：${reviewNote}`
-      : "只在本次授权范围内执行并验证，到约定停止点即停。";
-    if (!authorize(ctx, "command", message, get().scope, collaboration, reviewNote)) pi.sendUserMessage(message);
-  }
-  async function handleCommandWebReview(ctx: ExtensionContext, p: Plan, stage: ReviewStage) {
-    const res = await openWebReviewForStage(ctx, p, stage);
+  async function handleCommandWebReview(ctx: ExtensionContext, p: Plan, stage: ReviewStage, candidate = executionCandidate(p)) {
+    const res = await decide(ctx, p, () => openWebReviewForStage(ctx, p, stage, undefined, candidate));
     if (session.current !== p || !ctx.isIdle()) return;
     if (stage === "design") {
       if (res.status === "approved") {
@@ -2344,7 +1848,7 @@ export default function planExtension(pi: ExtensionAPI) {
       return;
     }
     if (res.status === "approved" && p.scope) {
-      startExecution(ctx, p.collaboration, res.note);
+      startExecution(ctx, candidate, res.note);
     } else if (res.status === "rejected") {
       const entry = rejectReview(ctx, p, "plan", res.reason);
       pi.sendUserMessage(`实施计划第 ${entry.round} 轮审核未通过，请按以下审核意见修订实施计划并重新调用 plan_record propose 提交审核：\n${res.reason}`);
@@ -2357,24 +1861,19 @@ export default function planExtension(pi: ExtensionAPI) {
       if (!ctx.hasUI || !ctx.isIdle() || session.picking || !p) return;
       if (p.status === "design_pending" && !p.questions.length && p.documents.design) {
         const deepLabel = hasWarp() ? deepReviewOptionLabel() : undefined;
-        const choice = await choose(
-          ctx,
-          `技术方案 · ${label(p)}\n${p.documents.design}`,
-          ["在网页中查看并审核", "确认方案并编写实施计划", "独立评审方案", ...(deepLabel ? [deepLabel] : []), "调整方案", "暂不继续"],
-          "permission",
-        );
+        const { id: choice } = await decide(ctx, p, () => choices.chooseDesign(ctx, `技术方案 · ${label(p)}\n${p.documents.design}`, false, deepLabel));
         if (session.current !== p || !ctx.isIdle()) return;
-        if (choice === "在网页中查看并审核") {
+        if (choice === "web") {
           await handleCommandWebReview(ctx, p, "design");
-        } else if (choice === "确认方案并编写实施计划") {
+        } else if (choice === "continue") {
           const message = "技术方案已确认。";
           if (!approveDesign(ctx, p, message)) pi.sendUserMessage(message + planHandoff);
-        } else if (choice === "独立评审方案") {
+        } else if (choice === "review") {
           session.reviewRequested = true;
           pi.sendUserMessage("请调用 plan_review，展示独立评审结论，不改稿。");
-        } else if (deepLabel && choice === deepLabel) {
+        } else if (choice === "deep") {
           pi.sendUserMessage(grantDeepReview(ctx, p, "design"));
-        } else if (choice === "调整方案") {
+        } else if (choice === "adjust") {
           const feedback = (await ctx.ui.input("请输入对技术方案的调整意见：", undefined, { signal: ctx.signal }))?.trim();
           if (feedback && session.current === p && ctx.isIdle()) {
             const entry = rejectReview(ctx, p, "design", feedback);
@@ -2390,23 +1889,24 @@ export default function planExtension(pi: ExtensionAPI) {
       if (p.status === "approval_pending" && canStart(p)) {
         const requirement = formalPlanRequirement(projectTaskReadModel(p), p.grantSpec);
         if (!requirement.allowed) return ctx.ui.notify(requirement.reason, 'warning');
+        const candidate = executionCandidate(p);
         const title = [
           `${p.documents.plan ? '实施计划评审' : '核对执行范围'} · ${label(p)}`,
           p.documents.plan,
           `工作目录：${ctx.cwd}`,
-          p.scope ? `范围与影响：${p.scope}` : "尚未说明执行范围，请先补充 scope。",
-          p.grantSpec && `结构化权限边界：${formatCapabilityGrant(p.grantSpec)}`,
-          ...(p.scope && p.collaboration ? [teamNotice] : []),
+          candidate.scope ? `范围与影响：${candidate.scope}` : "尚未说明执行范围，请先补充 scope。",
+          candidate.grantSpec && `结构化权限边界：${formatCapabilityGrant(candidate.grantSpec)}`,
+          ...(candidate.scope && candidate.collaboration ? [teamNotice] : []),
           ...proposalLines(p),
         ].filter(Boolean).join("\n");
         const deepLabel = hasWarp() ? deepReviewOptionLabel() : undefined;
         const options = p.documents.plan ? ["独立评审计划", ...(deepLabel ? [deepLabel] : []), "提出修改意见", "稍后评审"] : ['提出修改意见', '暂不执行'];
-        if (p.scope) options.unshift("确认计划并执行");
+        if (candidate.scope) options.unshift("确认计划并执行");
         if (p.documents.plan) options.unshift("在网页中查看并审核");
-        const choice = await choose(ctx, title, options, "permission");
+        const choice = await decide(ctx, p, () => choose(ctx, title, options, "permission"));
         if (session.current !== p || !ctx.isIdle()) return;
-        if (choice === "在网页中查看并审核") await handleCommandWebReview(ctx, p, "plan");
-        else if (choice === "确认计划并执行" && p.scope) startExecution(ctx, p.collaboration);
+        if (choice === "在网页中查看并审核") await handleCommandWebReview(ctx, p, "plan", candidate);
+        else if (choice === "确认计划并执行" && p.scope) startExecution(ctx, candidate);
         else if (choice === "独立评审计划") {
           session.reviewRequested = true;
           pi.sendUserMessage("请调用 plan_review，展示独立评审结论，不改稿。");
@@ -2429,11 +1929,12 @@ export default function planExtension(pi: ExtensionAPI) {
       if ((p.status === "ready" && canStart(p)) || (p.status === "executing" && !session.executing && (canStart(p) || canResumeReviewFix(p)))) {
         const requirement = formalPlanRequirement(projectTaskReadModel(p), p.grantSpec);
         if (!requirement.allowed) return ctx.ui.notify(requirement.reason, 'warning');
-        if (p.scope) {
-          const choice = await choose(ctx, executionTitle(p, ctx.cwd, p.scope), ["开始执行", "暂不执行"], "permission");
+        const candidate = executionCandidate(p);
+        if (candidate.scope) {
+          const choice = await decide(ctx, p, () => choose(ctx, executionTitle(p, ctx.cwd, candidate), ["开始执行", "暂不执行"], "permission"));
           if (choice !== "开始执行" || session.current !== p || !ctx.isIdle()) return;
         }
-        startExecution(ctx, p.collaboration);
+        startExecution(ctx, candidate);
         return;
       }
       if (p.status === "acceptance_pending") {
@@ -3015,10 +2516,10 @@ export default function planExtension(pi: ExtensionAPI) {
             }
             if (p.status !== "approval_pending") throw new Error("当前没有待确认的技术方案或实施计划");
             if (approval?.[1]) throw new Error("确认实施计划请单独使用 /plan approve，修改意见请直接回复");
-            startExecution(ctx, p.collaboration);
+            startExecution(ctx, executionCandidate(p));
             break;
           case "execute":
-            startExecution(ctx);
+            startExecution(ctx, { ...executionCandidate(p), collaboration: false });
             break;
           case "cancel":
             if (writable(p) && (await confirmAction(ctx, "取消当前规划？", "本地归档，不修改 Wiki 任务。")))
@@ -3038,20 +2539,7 @@ export default function planExtension(pi: ExtensionAPI) {
             break;
           }
           case "done": {
-            const completion = directCompletion(projectTaskReadModel(p), () => childResults(p).lines.length > 0);
-            if (!completion.allowed) {
-              pi.sendUserMessage(completion.reason);
-              break;
-            }
-            if (p.status !== "completed") update(ctx, { ...p, status: "completed", next: "" });
-            if (!p.taskId) {
-              finish(ctx, get());
-              return;
-            }
-            requireWiki(pi);
-            session.closing = true;
-            session.previewed = false;
-            pi.sendUserMessage(`调用 plan_wiki preview，预览 ${p.taskId} 的结项动作。`);
+            done(ctx, p);
             break;
           }
         }

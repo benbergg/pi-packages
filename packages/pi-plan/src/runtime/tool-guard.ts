@@ -3,7 +3,7 @@ import { queryWarpAssignment } from "../../../pi-protocol/index.ts";
 import type { Choices } from "../choice.ts";
 import { logEvent } from "../diagnostics.ts";
 import { checkWriteCapability } from "../governance.ts";
-import { computeWorkspaceDiffFingerprint } from '../risk.ts';
+import { checkArchive } from "./acceptance.ts";
 import { readOnly } from "../policy.ts";
 import { create, needsDesign, save, writable, type Plan } from "../state.ts";
 import { coordinates, type WikiWriter } from "../wiki.ts";
@@ -319,40 +319,7 @@ export async function evaluateToolCall(
         ((a.action === "merge" || a.action === "supersede") && !a.targetPath)))
         return deny("归档动作缺少来源或目标，请按预览补齐；整批仅归档用空数组。");
       const next = coordinates(taskId, actions);
-      const checkBaseline = async () => {
-        if (!current.milestones.length) return;
-        const baseline = current.acceptedBaseline;
-        const actual = computeWorkspaceDiffFingerprint(ctx.cwd);
-        if (baseline && actual === baseline) return;
-        if (!baseline && await g.choices.confirmAction(ctx, '交付基线不可比', '请人工核对验收后交付未变，确认仍可归档？') && s.current === current && s.closing) return;
-        if (s.current !== current) return deny('当前任务已变化');
-        const p = structuredClone(current);
-        p.status = 'acceptance_pending';
-        p.next = '归档前交付基线变化或不可比，请重新核对证据和遗留';
-        delete p.acceptedBaseline;
-        delete p.acceptedGaps;
-        delete p.codeAccepted;
-        if (p.autoReviewed) delete p.autoReviewed.execution;
-        s.closing = false;
-        s.previewed = false;
-        s.previewOps = undefined;
-        s.revokeExecution();
-        save(p);
-        g.focus(ctx, p);
-        return deny(p.next);
-      };
-      if (s.previewOps !== undefined && next === s.previewOps) return checkBaseline();
-      const changes = [s.previewOps && `原确认：\n${s.previewOps}`, next || "仅归档，不写入正式知识库"].filter(Boolean).join("\n变更为：\n");
-      s.previewed = false;
-      s.previewOps = undefined;
-      if (await g.choices.confirmAction(ctx, `确认归档 ${taskId} 并应用以下变更？`, changes) && s.current === current && s.closing) {
-        const blocked = await checkBaseline();
-        if (blocked) return blocked;
-        s.previewOps = next;
-        s.previewed = true;
-        return;
-      }
-      return deny("已保留原任务，重新预览后再确认");
+      return checkArchive(ctx, s, current, taskId, next, g.choices, g.focus, deny);
     }
   }
   if (name === "wiki_task_write" || name.startsWith("wiki_task_close_"))

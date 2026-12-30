@@ -148,6 +148,13 @@
     metaBadge.style.display = "";
   }
 
+  if (data.stage === "design") {
+    document.getElementById("btn-approve").textContent = "确认方案并编写实施计划";
+    if (data.allowDesignOnly) {
+      document.getElementById("btn-design-only").style.display = "";
+      document.getElementById("dock-hint").textContent = "确认本次设计后停止，不编写计划、不授权实施。";
+    }
+  }
   if (data.stage === "acceptance") {
     document.getElementById("btn-reject").textContent = "✗ 提出修改意见（原地补修）";
     document.getElementById("btn-approve").textContent = data.hasCloseConflicts ? "继续处理归档冲突" : "✓ 验收通过并结项";
@@ -1256,7 +1263,7 @@
       const banner = document.getElementById("result-banner");
       banner.className = "result-banner " + verdict;
       banner.textContent =
-        verdict === "approved"
+        verdict === "design_only" ? "设计已确认，未实施。" : verdict === "approved"
           ? data.hasCloseConflicts
             ? "请返回 Pi 处理归档冲突并确认最终动作，尚未结项。"
             : "✓ 已提交：审核通过。结果已回传至 Pi，将进入下一阶段（现在可关闭此页面）。"
@@ -1272,6 +1279,7 @@
     }
   }
 
+  document.getElementById("btn-design-only").addEventListener("click", () => submit("design_only"));
   document.getElementById("btn-approve").addEventListener("click", () => submit("approved"));
   document.getElementById("btn-approve-code").addEventListener("click", () => submit("approved_code_only"));
   document.getElementById("btn-reject").addEventListener("click", () => submit("rejected"));

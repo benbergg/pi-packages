@@ -113,6 +113,20 @@ export function createChoices(pi: Pick<ExtensionAPI, "events">) {
       ctx.signal,
     );
   }
+  async function chooseDesign(ctx: ExtensionContext, title: string, allowDesignOnly: boolean, deepLabel?: string, allowFeedback = false) {
+    const options = [
+      { id: 'web', label: '在网页中查看并审核' },
+      ...(allowDesignOnly ? [{ id: 'design_only' as const, label: '确认本次设计' }] : []),
+      { id: 'continue', label: '确认方案并编写实施计划' },
+      { id: 'review', label: '独立评审方案' },
+      ...(deepLabel ? [{ id: 'deep' as const, label: deepLabel }] : []),
+      { id: 'adjust', label: '调整方案' },
+      { id: 'defer', label: '暂不继续' },
+    ] as const;
+    const answer = await request(ctx, title, options.map(o => o.label), allowFeedback, allowFeedback ? 'question' : 'permission');
+    if (answer?.text !== undefined) return { id: 'feedback', text: answer.text } as const;
+    return options.find(o => o.label === answer?.selected[0]) ?? { id: 'defer' as const };
+  }
   function selectTask(ctx: ExtensionContext, title: string, labels: string[]) {
     // Preserve native filtering for lists beyond the panel's numeric shortcuts.
     if (labels.length <= 9) return choose(ctx, title, labels);
@@ -125,6 +139,6 @@ export function createChoices(pi: Pick<ExtensionAPI, "events">) {
       ctx.signal,
     );
   }
-  return { choose, confirmAction, askQuestion, askQuestions, selectTask };
+  return { choose, chooseDesign, confirmAction, askQuestion, askQuestions, selectTask };
 }
 export type Choices = ReturnType<typeof createChoices>;
