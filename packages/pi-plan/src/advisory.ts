@@ -1,3 +1,4 @@
+import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { summary, type Plan } from "./state.ts";
@@ -72,6 +73,37 @@ export function loadProjectAdvisors(cwd: string, mode: AdvisoryMode = "advisory"
   }
 }
 
+export function resolveAdvisorModels(
+  advisors: AdvisorSpec[], defaults: DeepReviewModelConfig, available: Model<Api>[],
+  current: Model<Api> | undefined, dynamic: boolean,
+) {
+  function resolve(config: DeepReviewModelConfig) {
+    if (!config.model && !config.provider) return undefined;
+    const matches = available.filter(m => (!config.provider || m.provider === config.provider) && (!config.model || m.id === config.model));
+    if (matches.length !== 1) throw new Error(`${config.provider ?? "*"}/${config.model ?? "*"} ${matches.length ? "匹配多个模型" : "不可用"}，请指定可用的 provider 和 model`);
+    return matches[0];
+  }
+  const primary = current && available.find(m => m.provider === current.provider && m.id === current.id);
+  let usedCurrent = false;
+  return advisors.map((a, index) => {
+    const explicit = resolve(a);
+    const fallback = explicit ? undefined : resolve(defaults);
+    let chosen = explicit ?? fallback;
+    let source = explicit ? "成员指定" : fallback ? "深评默认" : "Warp 环境默认";
+    if (dynamic && index > 0 && !usedCurrent && fallback && primary && primary !== fallback) {
+      chosen = primary;
+      source = "当前主控";
+      usedCurrent = true;
+    }
+    const thinking = a.thinking ?? (chosen === fallback ? defaults.thinking : undefined);
+    if (chosen && thinking && !getSupportedThinkingLevels(chosen).includes(thinking)) {
+      throw new Error(`${a.name} 的 ${chosen.provider}/${chosen.id} 不支持 thinking=${thinking}`);
+    }
+    const spec = { ...a, ...(chosen && { provider: chosen.provider, model: chosen.id }), ...(thinking && { thinking }) };
+    return { spec, source };
+  });
+}
+
 function evidence(mode: AdvisoryMode): string {
   return mode === "research"
     ? "核实外部一手来源（原文 URL、版本或日期），对照本仓文件:行号、适用前提和代价。"
@@ -114,10 +146,9 @@ export function buildAdvisorBrief(
     ...(peers.length ? ["同组其他成员分工（避免重复展开）：", ...peers.map(a => `${a.role}：${a.focus}`)] : []),
     evidence(mode), "选择能区分不同解释的方法；主控猜测不是事实。相关新发现可回报，不自行扩大范围。",
     "建议软预算：工具调用 ≤ 25 次、思考回合 ≤ 12 轮；足以回答即停。", findings(advisor),
+    "已定位的文件或符号直接定点读取；仅对陌生区域聚焦探索，不重复全库检索。",
     "## 核验清单（供主控收敛，不可省略）",
-    "- 关键源码证据：`path/to/file.ts:10-30` — 一句话事实（无则写无）",
-    "- 风险与陷阱：触发条件与具体后果（无则写无）",
-    "- 一手来源：URL（无则写无）", "- 未核实项：具体缺口（无则写无）",
+    "仅列相关项：- 关键源码证据：文件:行号与事实；- 风险与陷阱：触发与后果；- 一手来源：URL；- 未核实项：具体缺口。每项独占一行。",
   ].filter(Boolean).join("\n");
 }
 
@@ -131,14 +162,13 @@ function convergence(dispatched: boolean): string {
 }
 
 export function buildAdvisoryDispatchPrompt(
-  p: Plan, advisors: AdvisorSpec[], scope: string, defaults?: DeepReviewModelConfig,
+  p: Plan, advisors: AdvisorSpec[], scope: string,
   mode: AdvisoryMode = "advisory", allowedTools: string[] = [],
 ): string {
   const members = advisors.map(a => {
-    const model = a.model ?? defaults?.model;
-    const provider = a.provider ?? defaults?.provider;
-    const thinking = a.thinking ?? defaults?.thinking;
-    const args = [`name: ${JSON.stringify(a.name)}`, "split: true", "autoClose: true"];
+    const { model, provider, thinking } = a;
+    const task = a.inputs?.length ? `从 ${a.inputs[0]} 切入：${a.focus}` : a.focus;
+    const args = [`name: ${JSON.stringify(a.name)}`, `task: ${JSON.stringify(task)}`, "split: true", "autoClose: true"];
     if (provider) args.push(`provider: ${JSON.stringify(provider)}`);
     if (model) args.push(`model: ${JSON.stringify(model)}`);
     if (thinking) args.push(`thinking: ${JSON.stringify(thinking)}`);
@@ -147,7 +177,7 @@ export function buildAdvisoryDispatchPrompt(
   return [
     `已批准${mode === "research" ? "前沿技术只读调研团" : "规划期只读专家会诊"}：${scope}（${p.goal}）`,
     advisors.length > 1 ? "并发派发全部专家，软屏障汇合；异常提前唤醒不代表其余任务已结束。" : "仅派发下列一位成员。",
-    "共享只读，不要传 base。权威上下文自动注入，task 仅补充切入点，无需抄写长任务包。需追问时改用 autoClose: false。",
+    "共享只读，不要传 base。权威上下文自动注入，按下列参数派工，不增删模型或推理参数，无需抄写长任务包。Warp Pi 默认加载全局规则，除非明确禁用或缺失，不要求重读 AGENTS.md。需追问时改用 autoClose: false。",
     ...(allowedTools.length ? [`额外只读工具：${allowedTools.join("、")}，在途期间主控等待回报。`] : []),
     ...members,
     "派发后结束本轮，等待自动回报，勿轮询。在途时不写 research、不 ask、不收尾或换团。失败和部分回报不算验证通过。agent_send 仅向存活成员澄清原任务。",
@@ -172,6 +202,7 @@ export function buildDynamicCompositionPrompt(
     evidence(mode), documents(p),
     canDispatch ? [
       "仅在隔离材料、独立验证或互补调查有增量价值时派工。先写研究问题再命名，不设必选角色。单个问题可委托一人；同轮只并行独立任务，有依赖则等前轮结束再研判。",
+      "主控先定位公共入口，用 inputs 给出各自首个文件、符号或来源。问题与方法相同则合并，独立复核须说明不同验证手段，不并发重复宽搜。",
       `申请时调用 plan_record(action: "request_advisory", mode: "${mode}", scope: "决定及派工价值", advisors: [...])。每人 focus 写问题、方法及可能改变判断的证据，role 描述能力，按需给 inputs、exclude 和 deliverable。`,
       `需额外只读工具必须在申请中显式声明 tools${availableExternalTools.length ? `（候选：${availableExternalTools.join("、")}）` : ""}。不重复提交无名单请求。获批后按返回的派工指引收尾。`,
     ].join("\n") : "未加载 pi-warp 或无交互界面，仅在当前会话取证，说明不能独立验证之处。",

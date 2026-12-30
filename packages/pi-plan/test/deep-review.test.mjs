@@ -44,6 +44,9 @@ test("buildDeepReviewBrief and buildDeepReviewDispatchPrompt enforce anti-scope-
 
   const designBrief = buildDeepReviewBrief(p, "design");
   assert.match(designBrief, /只打靶不扩靶/);
+  assert.match(designBrief, /后续正常操作会否推翻结果/);
+  assert.match(designBrief, /没有可达路径就不要求新增机制或章节/);
+  assert.doesNotMatch(buildDeepReviewBrief(p, "plan"), /优先用真实操作序列检验业务承诺/);
   assert.match(designBrief, /\[fact\]/);
   assert.match(designBrief, /\[gap\]/);
   assert.match(designBrief, /\[bug\]/);
@@ -612,6 +615,52 @@ test("方案 B：design 允许 intent=revise、驳回后 ask 提示清理冲突�
   assert.match(f.toolResults[0].result.content[0].text, /替换清理冲突旧条目/);
   assert.equal(f.toolResults[1].isError, false, `design intent=revise should succeed: ${JSON.stringify(f.toolResults[1])}`);
   assert.match(readFileSync(p.documents.design, "utf8"), /修订后方案/);
+});
+
+test("三项交付：先派审，补修后先核对旧证据，显式沿用后仅增量复审一次", async (t) => {
+  const f = await setupSession(t, { withWarp: true });
+  execFileSync("git", ["init", "-q"], { cwd: f.cwd });
+  const p = create("分项交付", f.cwd, "local");
+  p.status = "ready";
+  p.scope = "仅修改 app.ts 并验证";
+  p.milestones = ["输入", "选靶", "测量"].map(name => ({ name }));
+  save(p);
+  await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
+  const run = async (...args) => {
+    f.toolResults.length = 0;
+    mockTurns(f.session, [
+      { content: args.map((input, i) => ({ type: "toolCall", id: `${input.action}-${i}`, name: "plan_record", arguments: input })) },
+      { content: [{ type: "text", text: "done" }] },
+    ]);
+    await f.session.prompt(args[0].action);
+    await f.session.waitForIdle();
+    return f.toolResults.at(-1).result.content[0].text;
+  };
+  f.answers.push("确认并执行");
+  assert.match(await run({ action: "request_execution", scope: p.scope }), /约定停点/);
+  writeFileSync(join(f.cwd, "app.ts"), "v1");
+  await run({ action: "verify", results: [1, 2].map(index => ({ index, evidence: "通过" })) });
+  writeFileSync(join(f.cwd, "app.ts"), "v1.1");
+  const first = await run({ action: "verify", index: 3, evidence: "测量通过" });
+  assert.match(first, /自动深度源码评审/);
+  assert.doesNotMatch(first.split("已触发阶段")[0], /accept/);
+  assert.match(load(p.id).next, /评审.*输入、选靶.*verify\(reuse\)/);
+  writeFileSync(join(f.cwd, "app.ts"), "v2");
+  const fixed = await run({ action: "verify", affected: ["测量"], index: 3, evidence: "补修通过" });
+  assert.match(fixed, /输入、选靶.*verify\(reuse\)/);
+  assert.doesNotMatch(fixed, /plan_record accept/);
+  const restored = load(p.id);
+  assert.ok(instructions(restored, true).includes(restored.next));
+  assert.ok(fixed.includes(restored.next));
+  assert.equal(restored.milestones[0].reuse, undefined);
+  assert.match(await run({ action: "verify", reuse: [1, 2].map(index => ({ index, reason: "仅测量脚本变更" })) }), /plan_record accept/);
+  assert.match(await run({ action: "accept" }), /补修增量复审/);
+  assert.equal(load(p.id).executionReviewRound, 2);
+  f.panels.length = 0;
+  f.answers.push("提出修改意见并补修");
+  f.inputs.push("核对公共依赖");
+  await run({ action: "accept" });
+  assert.equal(f.panels.length, 1);
 });
 
 test("验收增强：代码变更触发增量复审、未变更不重审；支持提出修改意见原地补修与仅通过代码验收", async (t) => {

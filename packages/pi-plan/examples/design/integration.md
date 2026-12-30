@@ -1,4 +1,4 @@
-以下为虚构成品，展示如何沿同一笔业务核对多个系统，不预设本题的回执语义。
+以下是两个独立的虚构示例。融合已有链路看库存通知；向新渠道开放已有能力看末尾的门店补货。
 
 # 门店与仓库库存通知统一设计
 
@@ -83,3 +83,90 @@ Content-Type: application/json
 ## 8. 发布与回退
 
 先确认接收端支持 `store`，再启用发送端并核对最终配置。关闭门店渠道仅停止新投递，不撤回已受理通知。
+
+---
+
+# 门店补货｜工作台接入库存与采购接口
+
+## 业务与改造范围
+
+店员在工作台查看缺货商品，选中商品并确认数量后提交采购申请。提交成功只表示申请已创建，不表示到货。
+
+| 操作 | 原入口 → 复用服务 | 工作台改动 |
+|---|---|---|
+| 按货号查库存 | `StockController#get → StockService#get` | 新增 `DeskController#stock`，展示可用量 |
+| 提交采购申请 | `PurchaseController#create → PurchaseService#create` | 新增 `DeskController#apply`，展示申请号 |
+
+原网页从会话取得门店，新入口从已有工作台令牌取得门店，沿用相同的门店访问校验。两个接口共用 `Authorization: Bearer <token>`，请求体和响应均为 JSON。以下报文省略公共头。服务和网页契约不变。
+
+## 库存查询
+
+### 查询单品库存 · `GET /desk/stocks/{sku}`
+
+复用 `StockController#get` 的货号查询和 `StockView`，库存为零仍返回商品。
+
+| 位置 | 参数 | 类型 | 必填 | 默认与约束 |
+|---|---|---|---|---|
+| Path | sku | string | 是 | 无默认值，非空货号 |
+
+| 返回字段 | 类型 | 含义 |
+|---|---|---|
+| sku | string | 采购时原样传入 |
+| name | string | 商品名 |
+| available | integer | 当前门店可用件数 |
+
+```http
+GET /desk/stocks/S8 HTTP/1.1
+
+HTTP/1.1 200 OK
+
+{"sku":"S8","name":"蓝笔","available":0}
+```
+
+```http
+GET /desk/stocks/X9 HTTP/1.1
+
+HTTP/1.1 404 Not Found
+
+{"code":"UNKNOWN_SKU"}
+```
+
+货号不存在时提示重新选择，不能把查不到当成零库存。
+
+## 采购申请
+
+### 创建申请 · `POST /desk/purchase-requests`
+
+复用 `PurchaseController#create` 的 `PurchaseRequest`。工作台只选一件商品时也传单元素数组，保留原批量校验；成功仍返回 `requestNo`（string），供店员在采购页查询进度。
+
+| 位置 | 参数 | 类型 | 必填 | 默认与约束 |
+|---|---|---|---|---|
+| Body | items | object[] | 是 | 无默认值，至少一项 |
+| Body | items[].sku | string | 是 | 无默认值，库存查询返回的货号 |
+| Body | items[].quantity | integer | 是 | 无默认值，店员确认的件数，至少 1 |
+
+```http
+POST /desk/purchase-requests HTTP/1.1
+
+{"items":[{"sku":"S8","quantity":12}]}
+
+HTTP/1.1 201 Created
+
+{"requestNo":"P17"}
+```
+
+```http
+POST /desk/purchase-requests HTTP/1.1
+
+{"items":[{"sku":"S8","quantity":0}]}
+
+HTTP/1.1 400 Bad Request
+
+{"code":"INVALID_QUANTITY"}
+```
+
+数量不合法时整单不创建，工作台保留选品并提示修改数量。
+
+## 联调与发布
+
+先部署两个入口，再开放工作台操作。用同一门店的网页和工作台查询 `S8`，核对库存一致；工作台提交 12 件后，在网页按 `P17` 核对门店、货号和数量。改为 0 件时应收到 `INVALID_QUANTITY`，采购列表无新增申请。

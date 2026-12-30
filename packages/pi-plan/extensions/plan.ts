@@ -85,11 +85,11 @@ import {
   type Workflow,
 } from "../src/state.ts";
 import { createChoices } from "../src/choice.ts";
-import { record, recordSchema, reviewOnly } from "../src/record.ts";
+import { acceptanceHint, executionHandoff, record, recordSchema, reviewOnly, verifiedSummary } from "../src/record.ts";
 import { confirmsDesign, designConfirmationWithNote, executionRequestWithNote, explicit, instructions, readOnly } from "../src/policy.ts";
 import { category, logEvent, logWarpEvent, recentReport, scorecardReport, sessionReport } from "../src/diagnostics.ts";
 import { findStaleVerifiedMilestones, captureWorkspaceDiffBaseline, collectWorkspaceDiffText, computeWorkspaceDiffFingerprint, formatAcceptanceCard, scanWorkspaceDiff, type WorkspaceDiffScan } from "../src/risk.ts";
-import { planningFiles, coordinates, resolveClose, capability, checkWiki, pickWiki, referencesTask, requireWiki, wiki, WikiWriter } from "../src/wiki.ts";
+import { planningFiles, describeClose, previewClose, resolveClose, capability, checkWiki, pickWiki, referencesTask, requireWiki, wiki, WikiWriter } from "../src/wiki.ts";
 import { runWebReview } from "../src/web-review.ts";
 import { pendingDocs, findMissingMilestones, isPlanStale, lintPlanDocument, lintReadability } from "../src/quality.ts";
 
@@ -106,6 +106,7 @@ import {
 } from "../src/review.ts";
 import {
   buildAdvisorBrief,
+  resolveAdvisorModels,
   buildAdvisoryDispatchPrompt,
   buildDynamicCompositionPrompt,
   buildSingleSessionAdvisoryPrompt,
@@ -309,13 +310,14 @@ export default function planExtension(pi: ExtensionAPI) {
     const approve = advisors.length === 1 ? "允许单人只读研究（Warp）" : research ? "允许并发前沿调研团（Warp 只读成员）" : "允许并发专家会诊（Warp 只读成员）";
     const local = "改为当前会话只读研究";
     const pick = "指定 1 位项目专家";
-    const labels = advisors.map(a => {
-      const overrides = [a.provider, a.model, a.thinking].filter(Boolean).join(" / ");
-      return `• ${a.role} (${a.name}) — ${a.focus}${overrides ? ` · 覆盖：${overrides}` : ""}`;
+    const resolved = resolveAdvisorModels(advisors, reviewModelConfig(), ctx.modelRegistry.getAvailable(), ctx.model, source === "动态定制");
+    const labels = resolved.map(({ spec: a, source: origin }) => {
+      const model = a.model ? `${a.provider}/${a.model}（${origin}）` : origin;
+      return `• ${a.role} (${a.name}) — ${a.focus}${a.inputs?.length ? ` · 入口：${a.inputs[0]}` : ""} · ${model} · thinking：${a.thinking ?? "使用默认，不显式覆盖"}`;
     });
     const title = [
       `${research ? "前沿调研" : "专家会诊"} · ${label(p)}`, `工作目录：${ctx.cwd}`, `研究范围：${scope}`,
-      `${source} · ${advisors.length} 位 · 默认模型：${formatReviewModelConfig(reviewModelConfig())}`,
+      `${source} · ${advisors.length} 位 · 默认模型与覆盖见各成员`,
       ...labels, ...(tools.length ? [`透传外部只读工具：${tools.join("、")}`] : []),
       "共享目录只读，禁止写文件、建工作树或运行 Shell。仅追问已批准成员，派工会产生额外模型调用费用。",
     ].join("\n");
@@ -331,7 +333,7 @@ export default function planExtension(pi: ExtensionAPI) {
     if (choice === local) return single();
     if (choice !== approve) return;
     requireNewAdvisory();
-    return grantAdvisory(ctx, p, advisors, scope, mode, tools);
+    return grantAdvisory(ctx, p, resolved.map(item => item.spec), scope, mode, tools);
   }
 
   function grantAdvisory(
@@ -353,6 +355,7 @@ export default function planExtension(pi: ExtensionAPI) {
       });
     }
     advisoryGrant = {
+      strictModelArgs: true,
       cwd: ctx.cwd,
       mode,
       scope: `${kindLabel}（${label(p)}）：${scope}；仅允许共享目录只读分析${cleanTools.length ? `及已批准只读工具（${cleanTools.join("、")}）` : ""}，禁止修改文件、创建工作树或运行 Shell`,
@@ -362,7 +365,7 @@ export default function planExtension(pi: ExtensionAPI) {
       barrier: advisors.length > 1,
     };
     saveAdvisoryState(p.id, advisoryGrant);
-    return buildAdvisoryDispatchPrompt(p, advisors, scope, reviewModelConfig(), mode, cleanTools);
+    return buildAdvisoryDispatchPrompt(p, advisors, scope, mode, cleanTools);
   }
   function grantDeepReview(
     ctx: ExtensionContext,
@@ -438,6 +441,7 @@ export default function planExtension(pi: ExtensionAPI) {
     if (stage === "execution") {
       const fp = computeWorkspaceDiffFingerprint(ctx.cwd);
       if (fp) next.executionReviewFingerprint = fp;
+      next.next = `先核对本轮评审及处置情况。处理完成后：${acceptanceHint(next, fp)}`;
       next.executionReviewRound = (next.executionReviewRound ?? 0) + 1;
     }
     const keepExecutionForReviewFix = stage === "execution" && grant?.cwd === ctx.cwd;
@@ -685,7 +689,7 @@ export default function planExtension(pi: ExtensionAPI) {
       if (current !== plan || !ctx.isIdle() || ctx.hasPendingMessages()) return stopHandoff(ctx);
       handoff = undefined;
       logEvent(ctx, plan, "compact", stage, result);
-      const next = stage === "编写计划" ? planHandoff : "按需读取尚未在上下文中的实施计划或设计章节，直接进入已授权范围内的连续实施与验证。";
+      const next = stage === "编写计划" ? planHandoff : `按需读取尚未在上下文中的实施计划或设计章节。${executionHandoff}`;
       pi.sendUserMessage(`${message}\n${next}`);
     };
     ctx.compact({
@@ -820,7 +824,7 @@ export default function planExtension(pi: ExtensionAPI) {
     if (authorize(ctx, "dialog", `已确认的执行范围：${scope}${grantLine}${noteLine}`, scope, collaboration, reviewNote, grantSpec))
       return { ...output(get().status === 'acceptance_pending' ? '计划已确认，进入待验收，未授予写权限。' : '已授权，等待阶段压缩后继续。'), terminate: true };
     const verifyHint = get().validation ? `\n验证：${get().validation}，用 verify(index:1,evidence:实际结果) 记录。` : '';
-    return output(`用户已授权：${scope}${grantLine}${noteLine}${verifyHint}\n已切换到执行模式，立即按上述范围实施并逐项验证，无需再次确认。超范围先暂停重议，未授权的外发、额外费用或不可逆操作须另行确认。`);
+    return output(`用户已授权：${scope}${grantLine}${noteLine}${verifyHint}\n已切换到执行模式。${executionHandoff}超范围先暂停重议，未授权的外发、额外费用或不可逆操作须另行确认。`);
   }
   function finish(ctx: ExtensionContext, p: Plan) {
     clearAdvisoryState(p.id);
@@ -936,7 +940,7 @@ export default function planExtension(pi: ExtensionAPI) {
         (closing
           ? previewed && previewOps !== undefined
             ? "\n已确认验收：直接调用 wiki_task_close_apply，taskId 与 actions 按已确认坐标，不改条目标题与路径。"
-            : "\n仅处理结项：调用 plan_wiki preview，展示目标和建议变更。用户同意后使用 wiki_task_close_apply，显式传入当前 taskId 与确认的 actions，禁止 sourcePath。"
+            : "\n仅处理结项：调用 plan_wiki preview，展示目标和建议变更。使用 wiki_task_close_apply，由守卫核对并在需要时请求批准，不另行询问。请显式传入当前 taskId 与确认的 actions，禁止 sourcePath。"
           : "");
   });
   const guardStateAdapter = {
@@ -1223,6 +1227,7 @@ export default function planExtension(pi: ExtensionAPI) {
     p: Plan,
     diffScan?: WorkspaceDiffScan,
     closeSummary?: string,
+    hasCloseConflicts = false,
   ) {
     let docPath = p.documents.report ?? p.documents.plan ?? p.documents.design ?? ctx.cwd;
     let markdown = "";
@@ -1261,6 +1266,7 @@ export default function planExtension(pi: ExtensionAPI) {
       diffText: diffBundle?.diffText ?? "",
       riskSummary,
       closeSummary,
+      hasCloseConflicts,
       allowCodeOnlyApprove: true,
     });
   }
@@ -1338,7 +1344,7 @@ export default function planExtension(pi: ExtensionAPI) {
       if (current !== p) throw new Error("规划已变化，请重新核对技术方案");
       const report = await review(pi, ctx, p);
       return output(
-        `独立评审结果（尚未确认方案，不编写实施计划）：\n\n${report}\n\n请向用户展示以上评审结论；若有阻断级问题，先按结论修订技术方案再重新发起 request_design，无阻断问题则由用户决定是否确认。`,
+        `独立评审结果（尚未确认方案，不编写实施计划）：\n\n${report}\n\n请向用户展示以上评审结论；若有阻断级问题，先按结论修订技术方案再重新发起 request_design，无阻断问题则展示结论后直接调用 request_design 返回原方案确认面板，不另行询问。`,
       );
     }
     if (deepLabel && choice === deepLabel) {
@@ -1353,7 +1359,7 @@ export default function planExtension(pi: ExtensionAPI) {
         return output(`技术方案第 ${entry.round} 轮审核未通过（已退回规划中，未确认方案，不授权执行），请根据以下审核意见修订技术方案后重新发起确认：\n${feedback}`);
       }
       gateBlockedThisTurn = true;
-      return output("请询问用户希望调整的内容，不编写实施计划。");
+      return output("等待用户补充调整意见，本轮不再追问。");
     }
     if (choice !== "确认方案并编写实施计划") {
       gateBlockedThisTurn = true;
@@ -1480,6 +1486,7 @@ export default function planExtension(pi: ExtensionAPI) {
         return output(`已保存 ${workstreams.length} 个子块拆解清单。`);
       }
       if (u.action === "accept") {
+        if (gateBlockedThisTurn) throw new Error("本轮已暂缓或仅通过代码验收，不再发起验收。");
         let p = get();
         const children = childResults(p);
         if (children.pending.length) throw new Error(`子规划尚未验收：${children.pending.join('、')}`);
@@ -1507,8 +1514,7 @@ export default function planExtension(pi: ExtensionAPI) {
           return output(triggerAutoReview(ctx, p, "execution"));
         }
         if (!ctx.hasUI) return output("请在回复中确认验收并结项");
-        gateBlockedThisTurn = true;
-        const closeOption = gaps.length ? "接受以上遗留并结项（不计为通过）" : "验收并结项并应用以上变更";
+        const finalOption = gaps.length ? "接受以上遗留并结项（不计为通过）" : "验收并结项并应用以上变更";
         const iterateOption = "验收归档并开启下一轮迭代规划";
         const codeOnlyOption = "通过代码验收（暂不归档，可继续提交/联调）";
         const feedbackOption = "提出修改意见并补修";
@@ -1530,6 +1536,11 @@ export default function planExtension(pi: ExtensionAPI) {
           p = withVerdict;
         }
         const canContinueIterate = p.charter?.verdict === "iterate" && !p.taskId;
+        if (p.taskId) requireWiki(pi);
+        const preview = p.taskId ? await previewClose(ctx, p.taskId) : undefined;
+        const conflictCount = preview?.conflicts?.length ?? 0;
+        const hasConflicts = conflictCount > 0;
+        const closeOption = hasConflicts ? "继续处理归档冲突（尚未批准写入）" : finalOption;
         const options = aggregate ? [closeOption, '暂不结项'] : partial ? [closeOption, feedbackOption, '回到执行模式补充验证', '暂不结项'] : researchOnly
           ? [...(canContinueIterate ? [iterateOption] : []), closeOption, "暂不结项"]
           : [
@@ -1554,19 +1565,34 @@ export default function planExtension(pi: ExtensionAPI) {
         let nextOps: string | undefined;
         let closeContent: string | undefined;
         let body = aggregate ? children.lines.join('\n') : researchOnly ? summary(p) : formatAcceptanceCard({ ...p, gapNotes }, diffScan, currentFp);
-        if (p.taskId) {
-          requireWiki(pi);
-          const preview = await resolveClose(ctx, p.taskId, choices);
-          if (!preview) {
-            if (partial) { executing = false; grant = undefined; display(ctx); }
-            return output("归档目标未确定，未结项。");
+        if (preview && p.taskId) {
+          if (hasConflicts) {
+            closeContent = `有 ${conflictCount} 处归档目标冲突，仅结项时需要处理。`;
+          } else {
+            const resolved = describeClose(p.taskId, preview.recommendedActions);
+            nextOps = resolved.ops;
+            closeContent = resolved.content;
           }
-          nextOps = preview.ops;
-          closeContent = preview.content;
-          body += "\n" + preview.content;
+          if (!hasConflicts) body += "\n" + closeContent;
         }
-        const finalizeArchive = (plan: Plan, note?: string) => {
+        const deferAcceptance = () => {
+          gateBlockedThisTurn = true;
+          executing = false;
+          if (partial) grant = undefined;
+          display(ctx);
+          return output(partial ? "未通过项已保留，暂停执行，未归档。" : "保持待验收只读，未归档。");
+        };
+        const finalizeArchive = async (plan: Plan, note?: string) => {
           checkDelivery();
+          if (hasConflicts && plan.taskId && preview) {
+            const resolved = await resolveClose(ctx, plan.taskId, choices, preview);
+            if (!resolved) return deferAcceptance();
+            const decision = await choose(ctx, [...head, body, resolved.content].join("\n"), [finalOption, "暂不结项"], "permission");
+            checkDelivery();
+            logEvent(ctx, plan, "interaction", "accept", decision === finalOption ? "approve" : "defer");
+            if (decision !== finalOption) return deferAcceptance();
+            nextOps = resolved.ops;
+          }
           const done = structuredClone(plan);
           if (!researchOnly || aggregate) {
             recordReview(done, 'acceptance', 'approved', partial ? `接受遗留（不计为通过）：${gaps.join('、')}` : note);
@@ -1592,6 +1618,7 @@ export default function planExtension(pi: ExtensionAPI) {
         };
         const acceptCodeOnly = (plan: Plan, note?: string) => {
           checkDelivery();
+          gateBlockedThisTurn = true;
           const next = structuredClone(plan);
           recordReview(next, "acceptance", "approved", note || "代码验收通过（暂不归档）");
           next.codeAccepted = true;
@@ -1615,7 +1642,7 @@ export default function planExtension(pi: ExtensionAPI) {
             update(ctx, next, "acceptance_rejected");
             display(ctx);
             return output(
-              `代码验收第 ${entry.round} 轮提出以下修改意见，已进入执行模式，请按原执行范围原地补修并复验（无需修改实施计划）：\n${feedback}`,
+              `代码验收第 ${entry.round} 轮提出以下修改意见，已进入执行模式，请按原执行范围原地补修并复验（无需修改实施计划，verify 用 affected 标明全部补修项）：\n${feedback}`,
             );
           }
           update(ctx, next, "acceptance_rejected");
@@ -1630,14 +1657,14 @@ export default function planExtension(pi: ExtensionAPI) {
             if (reconfirm === "确认并执行") {
               authorize(ctx, 'dialog', feedback, next.scope, next.collaboration, undefined, next.grantSpec);
               return output(
-                `代码验收第 ${entry.round} 轮提出以下修改意见，已重新核对范围并进入执行模式，请原地补修并复验（无需修改实施计划）：\n${feedback}`,
+                `代码验收第 ${entry.round} 轮提出以下修改意见，已重新核对范围并进入执行模式，请原地补修并复验（无需修改实施计划，verify 用 affected 标明全部补修项）：\n${feedback}`,
               );
             }
+            gateBlockedThisTurn = true;
             return output(`代码验收第 ${entry.round} 轮修改意见已记录，但暂未恢复执行授权（保持只读）：\n${feedback}`);
           }
-          gateBlockedThisTurn = false;
           return output(
-            `代码验收第 ${entry.round} 轮提出以下修改意见，当前会话无原授权，请用 plan_record request_execution 核对范围后原地补修：\n${feedback}`,
+            `代码验收第 ${entry.round} 轮提出以下修改意见，当前会话无原授权，请用 plan_record request_execution 核对范围后原地补修，verify 用 affected 标明全部补修项：\n${feedback}`,
           );
         };
         const finalizeArchiveAndIterate = (plan: Plan) => {
@@ -1669,7 +1696,7 @@ export default function planExtension(pi: ExtensionAPI) {
             `已验收并归档上轮规划，并自动开启下一轮迭代规划（${nextPlan.id.slice(0, 8)}，当前只读规划中）。请先与用户确认本轮迭代范围，再按规范编写技术方案。`,
           );
         };
-        const choice = await choose(ctx, [...head, body].join("\n"), options, "permission");
+        const choice = await choose(ctx, [...head, body, hasConflicts ? closeContent : ""].filter(Boolean).join("\n"), options, "permission");
         logEvent(
           ctx,
           p,
@@ -1680,7 +1707,7 @@ export default function planExtension(pi: ExtensionAPI) {
             : choice === webOption
               ? "web_accept"
               : choice === closeOption
-                ? "approve"
+                ? hasConflicts ? "resolve_conflicts" : "approve"
                 : choice === codeOnlyOption
                   ? "approve_code_only"
                   : choice === feedbackOption
@@ -1696,10 +1723,10 @@ export default function planExtension(pi: ExtensionAPI) {
           return finalizeArchiveAndIterate(p);
         }
         if (choice === webOption) {
-          const res = await openWebAcceptance(ctx, p, diffScan, closeContent);
+          const res = await openWebAcceptance(ctx, p, diffScan, closeContent, hasConflicts);
           if (current !== p) throw new Error("规划已变化，请重新核对");
           if (res.status === "approved") {
-            logEvent(ctx, p, "interaction", "accept", "approve", diffScan?.assessment.level);
+            logEvent(ctx, p, "interaction", "accept", hasConflicts ? "resolve_conflicts" : "approve", diffScan?.assessment.level);
             return finalizeArchive(p, res.note);
           }
           if (res.status === "approved_code_only") {
@@ -1710,10 +1737,7 @@ export default function planExtension(pi: ExtensionAPI) {
             logEvent(ctx, p, "interaction", "accept", "reject", diffScan?.assessment.level);
             return reenterForFeedback(p, res.reason);
           }
-          executing = false;
-          if (partial) grant = undefined;
-          display(ctx);
-          return output(partial ? "未通过项已保留，暂停执行，未归档。" : "保持待验收只读，未归档。");
+          return deferAcceptance();
         }
         if (choice === codeOnlyOption) {
           return acceptCodeOnly(p);
@@ -1723,13 +1747,11 @@ export default function planExtension(pi: ExtensionAPI) {
             await ctx.ui.input("请输入代码修改意见（将原地补修并复验，不修改实施计划）：", undefined, { signal: ctx.signal })
           )?.trim();
           if (feedback) return reenterForFeedback(p, feedback);
-          return output("请询问用户具体修改意见，不改实施计划。");
+          gateBlockedThisTurn = true;
+          return output("等待用户补充修改意见，本轮不再追问。");
         }
         if (choice !== closeOption && choice !== "回到执行模式补充验证") {
-          executing = false;
-          if (partial) { grant = undefined; }
-          display(ctx);
-          return output(partial ? "未通过项已保留，暂停执行，未归档。" : "保持待验收只读，未归档。");
+          return deferAcceptance();
         }
         if (choice === "回到执行模式补充验证") {
           const next = structuredClone(p);
@@ -1754,9 +1776,9 @@ export default function planExtension(pi: ExtensionAPI) {
               authorize(ctx, 'dialog', '补充验证', next.scope, next.collaboration, undefined, next.grantSpec);
               return output("已重新核对范围并回到执行模式，补充验证后用 plan_record verify 记录。");
             }
+            gateBlockedThisTurn = true;
             return output("暂不执行，保持只读；如需恢复执行可调用 plan_record request_execution 或按 F6。");
           }
-          gateBlockedThisTurn = false;
           return output("当前会话没有原授权，保持只读，请用 plan_record request_execution 提供执行范围后恢复执行。");
         }
         return finalizeArchive(p);
@@ -1796,7 +1818,7 @@ export default function planExtension(pi: ExtensionAPI) {
           return `${name}：${m.abortReason ? reasons[m.abortReason] : "失败、中止或未完成"}`;
         });
         closeAdvisory(p.id, true);
-        return output(`会诊授权已撤销，已请求关闭本轮派发过的共享成员，原目标不变。${outcomes.join("；")}`);
+        return output(`会诊授权已撤销，已请求关闭本轮派发过的共享成员，原目标不变。${outcomes.join("；")}。失败不算证据，不自动重派。必要时在只读范围内补查；原目标明确且证据充分时直接继续原任务，无需重新立项。`);
       }
       if (u.action === "request_advisory") {
         if (gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
@@ -1820,7 +1842,7 @@ export default function planExtension(pi: ExtensionAPI) {
         if (!u.scope) throw new Error("request_design 必须提供 scope 概述技术方案要点与关键取舍");
         if (p.questions.length) {
           throw new Error(
-            `当前仍有 ${p.questions.length} 条未决问题（如：${p.questions[0]}），请先澄清或调用 plan_record(action: "checkpoint", questions: []) 清空后再发起技术方案确认`,
+            `当前仍有 ${p.questions.length} 条未决问题（如：${p.questions[0]}），请先解决未答项再发起技术方案确认`,
           );
         }
         if (!p.documents.design || p.status !== "design_pending") {
@@ -1842,11 +1864,14 @@ export default function planExtension(pi: ExtensionAPI) {
         logEvent(ctx, p, 'interaction', 'execution', choice ? `option_${options.indexOf(choice) + 1}` : 'cancel');
         if (current !== p) throw new Error('规划已变化，请重新核对执行范围');
         if (choice === '确认并执行') return executeApproved(ctx, scope, collaboration, undefined, grantSpec);
-        gateBlockedThisTurn = true;
-        if (choice !== '调整方案') return output('暂不执行，保留计划并停止，不再追问。');
+        if (choice !== '调整方案') {
+          gateBlockedThisTurn = true;
+          return output('暂不执行，保留计划并停止，不再追问。');
+        }
         if (!p.hasExecuted && !p.documents.plan && !p.documents.design) withdrawSimpleProposal(ctx, p);
         const feedback = (await ctx.ui.input('请输入调整意见（留空则由对话补充）：', undefined, { signal: ctx.signal }))?.trim();
-        return output(feedback ? `未授权执行，请根据以下意见调整后重新申请：\n${feedback}` : '未授权，请询问用户希望调整的内容，不再请求执行。');
+        if (!feedback) gateBlockedThisTurn = true;
+        return output(feedback ? `未授权执行，请根据以下意见调整后重新申请：\n${feedback}` : '未授权，等待用户补充意见，本轮不再追问。');
       };
       if (u.action === "request_execution") {
         if (gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
@@ -1871,12 +1896,14 @@ export default function planExtension(pi: ExtensionAPI) {
         }
       }
       if (u.action === "ask") {
-        if (gateBlockedThisTurn || askCountThisTurn >= 2) {
-          throw new Error("本轮已达到弹窗提问上限或已暂缓，不再重复弹窗。若仍有阻塞设计的未决问题，请在正文简洁列出该问题与推荐选项，等用户下一轮回复后再继续。");
+        if (gateBlockedThisTurn) throw new Error("用户已暂缓，本轮不再弹窗或文字追问。");
+        if (askCountThisTurn >= 2) {
+          throw new Error("本轮已达到弹窗提问上限，不再重复弹窗。若仍有阻塞设计的未决问题，请在正文简洁列出该问题与推荐选项，等用户下一轮回复后再继续。");
         }
         askCountThisTurn += 1;
       }
       if (u.action === 'propose') {
+        if (gateBlockedThisTurn) throw new Error('本轮已暂缓，不再提交或请求执行。');
         if (requiresFormalPlan(get(), u.grantSpec)) throw new Error(l3ReviewRequired);
         await checkDocumentCoverage(ctx, get());
       }
@@ -1964,8 +1991,12 @@ export default function planExtension(pi: ExtensionAPI) {
         if ((u.target === 'patch' && missing.length) || u.docImpact?.some(d => !files.some(f => f.path === d.docPath)))
           throw new Error('请按已有文件填写 docImpact（sections 或 unchangedReason）：' + files.map(f => f.path).join('、'));
       }
-      const prevStatus = get().status;
-      const result = await record(
+      const previous = get();
+      const prevStatus = previous.status;
+      // 独立评审后仅重显待审计划，不能用省略参数的提交覆盖范围和证据。
+      const resumePanel = u.action === 'propose' && Object.keys(u).length === 1 &&
+        prevStatus === 'approval_pending' && previous.documents.plan && previous.scope;
+      const result = resumePanel ? '继续审核当前实施计划' : await record(
         structuredClone(get()),
         u,
         ctx,
@@ -1973,8 +2004,8 @@ export default function planExtension(pi: ExtensionAPI) {
         (p) => update(ctx, structuredClone(p), u.action),
         askQuestion,
         askQuestions,
+        () => { gateBlockedThisTurn = true; },
       );
-      if (u.action === "ask" && result === "问题尚未回答，保留为待决项") gateBlockedThisTurn = true;
       let goalAuditSuffix = "";
       if (u.action === "set_goal" && advisoryGrant) {
         const ledgers = [...advisoryGrant.members.values()]
@@ -1996,11 +2027,11 @@ export default function planExtension(pi: ExtensionAPI) {
       }
       const p = get();
       if (u.action === "verify" && prevStatus === "executing" && p.status === "acceptance_pending" && shouldAutoReview(p, "execution", ctx.cwd)) {
-        return output(`${result}\n\n${triggerAutoReview(ctx, p, "execution")}`);
+        return output(`${verifiedSummary(p)}\n\n${triggerAutoReview(ctx, p, "execution")}`);
       }
-      if (u.action === 'propose' && u.lightweight && p.scope && !gateBlockedThisTurn && canStart(p))
+      if (u.action === 'propose' && u.lightweight && p.scope && canStart(p))
         return confirmExecution(p.scope, p.collaboration, p.grantSpec);
-      if (u.action !== "propose" || u.lightweight || !ctx.hasUI || gateBlockedThisTurn || !canStart(p)) return output(`${result}${goalAuditSuffix}${budgetWarningSuffix}`);
+      if (u.action !== "propose" || u.lightweight || !ctx.hasUI || !canStart(p)) return output(`${result}${goalAuditSuffix}${budgetWarningSuffix}`);
       if (shouldAutoReview(p, "plan")) {
         return output(triggerAutoReview(ctx, p, "plan"));
       }
@@ -2057,7 +2088,7 @@ export default function planExtension(pi: ExtensionAPI) {
       if (choice === "独立评审计划") {
         const report = await review(pi, ctx, p);
         return output(
-          `独立评审结果（尚未确认计划，保持只读，不授权执行）：\n\n${report}\n\n请向用户展示以上评审结论；若有阻断级问题，先按结论修订实施计划并重新 propose（标注 affected），无阻断问题则由用户决定确认或执行。`,
+          `独立评审结果（尚未确认计划，保持只读，不授权执行）：\n\n${report}\n\n请向用户展示以上评审结论；若有阻断级问题，先按结论修订实施计划并重新 propose（标注 affected），无阻断问题则展示结论后直接调用 plan_record({action:"propose"})，不带其他参数，重显当前计划面板，不重提计划或另行询问。`,
         );
       }
       if (deepLabel && choice === deepLabel) {
@@ -2071,7 +2102,7 @@ export default function planExtension(pi: ExtensionAPI) {
           return output(`实施计划第 ${entry.round} 轮审核未通过（已退回实施计划编写中，未授权执行），请根据以下审核意见修订实施计划后重新调用 plan_record propose 提交审核：\n${feedback}`);
         }
         gateBlockedThisTurn = true;
-        return output("计划待修改，请询问用户的修改意见，不执行。");
+        return output("计划待修改，等待用户补充意见，本轮不再追问。");
       }
       gateBlockedThisTurn = true;
       return output(`${result}，暂缓评审，保持只读，不再追问。`);
@@ -2086,7 +2117,7 @@ export default function planExtension(pi: ExtensionAPI) {
       topics: Type.Array(Type.Enum(["discovery", "research", "design", "plan", "bugfix"]), { minItems: 1, uniqueItems: true }),
       template: Type.Optional(Type.Enum(
         ["refactoring", "integration", "feature", "business-change", "complex-business", "workflow-audit", "frontier-rd"],
-        { description: "refactoring 简化重构（含同时补功能）；integration 已有链路融合；feature 新功能；business-change 局部规则调整；complex-business 多场景规则升级；workflow-audit 工作流梳理；frontier-rd 前沿技术预研与 PoC 落地研发。" },
+        { description: "refactoring 简化重构（含同时补功能）；integration 已有能力开放或链路融合；feature 新功能；business-change 局部规则调整；complex-business 多场景规则升级；workflow-audit 工作流梳理；frontier-rd 前沿技术预研与 PoC 落地研发。" },
       )),
     }, { additionalProperties: false }),
     async execute(_id, { topics, template }, _signal, _on, ctx) {
@@ -2348,7 +2379,7 @@ export default function planExtension(pi: ExtensionAPI) {
       const combinedSuffix = `${staleReviewWarning}${warningSuffix}`;
       if (writing && kind === "design" && p.questions.length) {
         return output(
-          `${value}\n注意：当前仍有 ${p.questions.length} 条未决问题（如：${p.questions[0]}），暂未进入“技术方案待确认”状态${scope ? "，本次 scope 未触发确认面板" : ""}；请先澄清或调用 plan_record(action: "checkpoint", questions: []) 清空后再发起确认。${combinedSuffix}`,
+          `${value}\n注意：当前仍有 ${p.questions.length} 条未决问题（如：${p.questions[0]}），暂未进入“技术方案待确认”状态${scope ? "，本次 scope 未触发确认面板" : ""}；${gateBlockedThisTurn ? "本轮不再追问" : "请先解决未答项再发起确认"}。${combinedSuffix}`,
         );
       }
       if (writing && kind === "design" && scope && p.status === "design_pending" && !p.questions.length && !gateBlockedThisTurn) {
@@ -2358,10 +2389,12 @@ export default function planExtension(pi: ExtensionAPI) {
         }
         return res;
       }
-      const designSavedHint =
-        writing && kind === "design" && p.status === "design_pending"
-          ? '\n技术方案已保存（待确认）。请向用户展示方案摘要并调用 plan_record(action: "request_design", scope: "...") 发起确认面板。'
-          : "";
+      let designSavedHint = "";
+      if (writing && kind === "design" && p.status === "design_pending") {
+        designSavedHint = gateBlockedThisTurn
+          ? '\n技术方案已保存，本轮不再追问。下次继续时可从待确认方案恢复。'
+          : '\n技术方案已保存（待确认）。请向用户展示方案摘要并调用 plan_record(action: "request_design", scope: "...") 发起确认面板。';
+      }
       let researchAuditHint = "";
       if (writing && kind === "research" && advisoryGrant) {
         const ledgers = [...advisoryGrant.members.values()]
@@ -2396,12 +2429,20 @@ export default function planExtension(pi: ExtensionAPI) {
       const p = get();
       if (action !== "preview" || !p.taskId || !(closing || p.status === "acceptance_pending" || p.status === "completed"))
         throw new Error("请先完成全部里程碑验证，或使用 /plan done 验收");
+      if (gateBlockedThisTurn) return output("本轮已暂缓，不再请求归档选择。");
       previewed = false;
-      previewOps = undefined;
-      const result = await resolveClose(ctx, p.taskId, choices);
-      if (!result) return output("归档目标未确定，已暂缓。");
+      const preview = await previewClose(ctx, p.taskId);
+      const result = await resolveClose(ctx, p.taskId, choices, preview);
+      if (!result) {
+        gateBlockedThisTurn = true;
+        return output("归档目标未确定，已暂缓。");
+      }
+      if (previewOps !== result.ops) previewOps = undefined;
       previewed = true;
-      return output(`${result.content}\n最终动作坐标：\n${result.ops}`);
+      const next = !closing ? '' : previewOps !== undefined
+        ? '已批准坐标不变，直接调用 wiki_task_close_apply。'
+        : '尚未批准这些坐标，调用 wiki_task_close_apply 时由守卫请求确认，不另行询问。';
+      return output(`${result.content}\n${next}\n最终动作坐标：\n${result.ops}`);
     },
   });
 
@@ -3128,7 +3169,6 @@ export default function planExtension(pi: ExtensionAPI) {
             requireWiki(pi);
             closing = true;
             previewed = false;
-            previewOps = undefined;
             pi.sendUserMessage(`调用 plan_wiki preview，预览 ${p.taskId} 的结项动作。`);
             break;
           }

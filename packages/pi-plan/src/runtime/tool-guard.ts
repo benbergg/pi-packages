@@ -195,6 +195,15 @@ function guardAdvisory(
         handled: true,
         decision: deny(`${teamLabel}仅允许派发本次已批准的${advisoryGrant.mode === "research" ? "调研" : "专家"}成员：${[...advisoryGrant.names].join("、")}`),
       };
+    if (advisoryGrant.strictModelArgs) {
+      const { provider, model, thinking } = advisoryGrant.members.get(e.input.name)!.spec;
+      const approved = { provider, model, thinking };
+      for (const key of ["provider", "model", "thinking"] as const) {
+        if (e.input[key] !== approved[key]) {
+          return { handled: true, decision: deny(`${e.input.name} 的 ${key} 与授权不符，批准参数：${JSON.stringify(approved)}，未列出的字段请省略`) };
+        }
+      }
+    }
     return { handled: true, decision: undefined };
   }
   if (name === "agent_send") {
@@ -337,7 +346,13 @@ export async function evaluateToolCall(
       const changes = [s.previewOps && `原确认：\n${s.previewOps}`, next || "仅归档，不写入正式知识库"].filter(Boolean).join("\n变更为：\n");
       s.previewed = false;
       s.previewOps = undefined;
-      if (await g.choices.confirmAction(ctx, `确认归档 ${taskId} 并应用以下变更？`, changes) && s.current === current && s.closing) return checkBaseline();
+      if (await g.choices.confirmAction(ctx, `确认归档 ${taskId} 并应用以下变更？`, changes) && s.current === current && s.closing) {
+        const blocked = await checkBaseline();
+        if (blocked) return blocked;
+        s.previewOps = next;
+        s.previewed = true;
+        return;
+      }
       return deny("已保留原任务，重新预览后再确认");
     }
   }

@@ -150,7 +150,10 @@
 
   if (data.stage === "acceptance") {
     document.getElementById("btn-reject").textContent = "✗ 提出修改意见（原地补修）";
-    document.getElementById("btn-approve").textContent = "✓ 验收通过并结项";
+    document.getElementById("btn-approve").textContent = data.hasCloseConflicts ? "继续处理归档冲突" : "✓ 验收通过并结项";
+    document.getElementById("dock-hint").textContent = data.hasCloseConflicts
+      ? "结项前需返回 Pi 处理归档冲突，确认最终动作后才写入。"
+      : "可仅通过代码验收，暂不归档。";
     if (data.allowCodeOnlyApprove) {
       document.getElementById("btn-approve-code").style.display = "";
     }
@@ -1254,7 +1257,9 @@
       banner.className = "result-banner " + verdict;
       banner.textContent =
         verdict === "approved"
-          ? "✓ 已提交：审核通过。结果已回传至 Pi，将进入下一阶段（现在可关闭此页面）。"
+          ? data.hasCloseConflicts
+            ? "请返回 Pi 处理归档冲突并确认最终动作，尚未结项。"
+            : "✓ 已提交：审核通过。结果已回传至 Pi，将进入下一阶段（现在可关闭此页面）。"
           : verdict === "approved_code_only"
             ? "✓ 已提交：通过代码验收（暂不归档）。结果已回传至 Pi（现在可关闭此页面）。"
             : verdict === "rejected"

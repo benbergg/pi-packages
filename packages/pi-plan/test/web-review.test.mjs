@@ -134,6 +134,17 @@ test("Web 审核服务按需离线提供 /assets/mermaid.min.js 并校验令牌"
   assert.equal(missingAsset.status, 404);
 });
 
+test('冲突验收网页保留仅代码入口并回传独立决定', async t => {
+  const srv = await startWebReviewServer({...sampleInput, stage:'acceptance', hasCloseConflicts:true, allowCodeOnlyApprove:true});
+  t.after(()=>srv.close());
+  const page = await (await fetch(srv.url)).text();
+  assert.match(page, /"hasCloseConflicts":true/);
+  assert.match(page, /继续处理归档冲突/);
+  const reply = await fetch(new URL('api/decision',srv.url), {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:srv.token, verdict:'approved_code_only'})});
+  assert.equal(reply.status,200);
+  assert.equal((await srv.decision).status,'approved_code_only');
+});
+
 test("renderReviewHtml 支持 acceptance 模式渲染交付报告、Git Diff 与仅代码验收按钮", () => {
   const html = renderReviewHtml(
     {

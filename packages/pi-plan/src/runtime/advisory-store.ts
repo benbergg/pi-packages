@@ -5,6 +5,7 @@ import type { AdvisoryGrant, AdvisoryMemberState } from "./session-state.ts";
 
 interface PersistedAdvisoryState {
   version: 1;
+  strictModelArgs?: true;
   cwd: string;
   scope: string;
   mode: AdvisoryGrant["mode"];
@@ -22,6 +23,7 @@ export function saveAdvisoryState(planId: string, grant: AdvisoryGrant): void {
   try {
     const payload: PersistedAdvisoryState = {
       version: 1,
+      strictModelArgs: grant.strictModelArgs,
       cwd: grant.cwd,
       scope: grant.scope,
       mode: grant.mode,
@@ -51,6 +53,7 @@ export function loadAdvisoryState(planId: string, cwd: string): AdvisoryGrant | 
     }
     if (!members.size) return undefined;
     return {
+      strictModelArgs: parsed.strictModelArgs,
       cwd: parsed.cwd,
       scope: parsed.scope,
       mode: parsed.mode === "research" ? "research" : "advisory",

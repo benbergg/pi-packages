@@ -22,7 +22,10 @@ import {
   buildSingleSessionAdvisoryPrompt,
   loadProjectAdvisors,
   normalizeAdvisors,
+  resolveAdvisorModels,
 } from "../src/advisory.ts";
+import { evaluateToolCall } from "../src/runtime/tool-guard.ts";
+import { loadAdvisoryState, saveAdvisoryState } from "../src/runtime/advisory-store.ts";
 import {
   auditConvergence,
   extractReportLedger,
@@ -89,10 +92,10 @@ test("advisory brief and dispatch prompts enforce evidence-first, read-only, and
   assert.doesNotMatch(brief, /最多提出|Top 3/);
   assert.match(brief, /评估核心链路与体验短板/);
 
-  const dispatch = buildAdvisoryDispatchPrompt(p, sample, "全局体检", {
-    model: "gpt-6.2-sol",
-    thinking: "medium",
-  });
+  const dispatch = buildAdvisoryDispatchPrompt(p, [{ ...advisor, model: "gpt-6.2-sol", thinking: "medium", inputs: ["src/core.ts"] }, sample[1]], "全局体检");
+  assert.match(dispatch, /task: "从 src\/core.ts 切入/);
+  assert.match(dispatch, /不要求重读 AGENTS.md/);
+  assert.doesNotMatch(brief, /无则写无/);
   assert.match(dispatch, /并发派发全部专家/);
   assert.match(dispatch, /不要传 base/);
   assert.match(dispatch, /autoClose: true/);
@@ -263,6 +266,71 @@ function policy(f) {
   return snapshot;
 }
 
+test("dynamic teams mix available models without inheriting a foreign provider or thinking", () => {
+  const primary = { provider: "a", id: "main", reasoning: false };
+  const review = { provider: "b", id: "review", reasoning: true };
+  const defaults = { provider: "b", model: "review", thinking: "high" };
+  const resolve = (members, dynamic = true, models = [primary, review]) =>
+    resolveAdvisorModels(members, defaults, models, primary, dynamic).map(x => x.spec);
+  assert.deepEqual(resolve(sample), [{ ...sample[0], ...defaults }, { ...sample[1], provider: "a", model: "main" }]);
+  assert.deepEqual(resolve(sample, false), sample.map(a => ({ ...a, ...defaults })));
+  assert.deepEqual(resolve(sample, true, [review]), resolve(sample, false));
+  assert.equal(resolve([{ ...sample[0], model: "main" }], false)[0].provider, "a");
+  assert.throws(() => resolve([{ ...sample[0], model: "main" }], true, [primary, { ...primary, provider: "c" }]), /多个模型/);
+  assert.throws(() => resolve([{ ...sample[0], model: "missing" }]), /不可用/);
+});
+
+test("advisory approval pins all three spawn arguments across resume without upgrading old ledgers", async t => {
+  const f = await setupSession(t, { withWarp: true });
+  const p = create("模型授权", f.cwd, "local");
+  save(p);
+  const resume = `/plan resume ${p.id.slice(0, 8)}`;
+  await f.session.prompt(resume);
+  const args = { provider: "openai", model: "gpt-4o", thinking: "off" };
+  const advisors = [{ ...sample[0], ...args }, sample[1], { ...sample[0], name: "third", model: args.model }];
+  f.answers.push("允许并发专家会诊（Warp 只读成员）");
+  const result = await record(f, { action: "request_advisory", advisors, scope: "核对授权" });
+  assert.equal(result.isError, false, result.result.content[0].text);
+  assert.match(f.panels.at(-1), /openai\/gpt-4o/);
+  assert.match(f.panels.at(-1), /使用默认，不显式覆盖/);
+  const launch = t.mock.fn();
+  async function spawn(grant, name, config, allowed) {
+    const input = { name, task: "audit", ...config };
+    const decision = await evaluateToolCall({ toolName: "agent_spawn", input }, { cwd: f.cwd, sessionManager: f.session.sessionManager }, {
+      state: { current: p, advisoryGrant: grant }, writer: { allows: () => false },
+    });
+    launch.mock.resetCalls();
+    if (!decision?.block) launch(input);
+    assert.equal(launch.mock.callCount(), Number(allowed), JSON.stringify(input));
+    if (!allowed) assert.match(decision.reason, /与授权不符/);
+  }
+  async function matrix(grant) {
+    assert.equal(grant.strictModelArgs, true);
+    for (const [key, value] of Object.entries({ provider: "other", model: "other", thinking: "high" })) {
+      const missing = { ...args };
+      delete missing[key];
+      await spawn(grant, sample[0].name, missing, false);
+      await spawn(grant, sample[0].name, { ...args, [key]: value }, false);
+      await spawn(grant, sample[1].name, { [key]: value }, false);
+    }
+    await spawn(grant, "third", { ...args, thinking: "high" }, false);
+    await spawn(grant, "third", { provider: args.provider, model: args.model }, true);
+    await spawn(grant, sample[0].name, args, true);
+    await spawn(grant, sample[1].name, {}, true);
+  }
+  await matrix(policy(f).grant);
+  await f.session.prompt(resume);
+  await matrix(policy(f).grant);
+  writeFileSync(join(dir(p.id), "advisory-ledger.json"), JSON.stringify({
+    version: 1, cwd: f.cwd, scope: "old", mode: "advisory", tools: [], barrier: false, updatedAt: Date.now(),
+    members: [[sample[0].name, { spec: advisors[0], brief: "old", status: "approved" }]],
+  }));
+  const old = loadAdvisoryState(p.id, f.cwd);
+  await spawn(old, sample[0].name, {}, true);
+  saveAdvisoryState(p.id, old);
+  await spawn(loadAdvisoryState(p.id, f.cwd), sample[0].name, {}, true);
+});
+
 test("finish_advisory restores Watchdog reasons and isolates them by task", async t => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("核对中止原因", f.cwd, "local");
@@ -292,6 +360,8 @@ test("finish_advisory restores Watchdog reasons and isolates them by task", asyn
   assert.match(text, /browser-core：离线或进程异常退出/);
   assert.match(text, /retry：失败、中止或未完成/);
   assert.match(text, /cost：已回报/);
+  assert.match(text, /失败不算证据/);
+  assert.match(text, /不自动重派/);
   assert.equal(policy(f).grant, undefined);
 });
 
@@ -443,7 +513,7 @@ test("dynamic commands bypass broken configuration; project choices are explicit
   await command("/plan consult");
   assert.match(JSON.stringify(f.session.messages), /动态研判：核对任务结果/);
   assert.equal(f.panels.length, before);
-  f.answers.push("指定 1 位项目专家", "• Agent DX 顾问 (agent-dx) — MCP 工具易用性与错误自愈");
+  f.answers.push("指定 1 位项目专家", "• Agent DX 顾问 (agent-dx) — MCP 工具易用性与错误自愈 · Warp 环境默认 · thinking：使用默认，不显式覆盖");
   await command("/plan consult --project");
   assert.match(f.panels.at(-1), /1 位.*默认模型/);
   assert.doesNotMatch(f.panels.at(-1), /browser-core/);
@@ -540,7 +610,7 @@ test("loadProjectAdvisors supports research mode, researchers config, and dynami
   assert.match(brief, /mcp__vortex/);
   assert.match(brief, /一手来源/);
 
-  const dispatch = buildAdvisoryDispatchPrompt(p, loadedResearch.advisors, "Agent Memory 选型", undefined, "research", ["mcp__vortex"]);
+  const dispatch = buildAdvisoryDispatchPrompt(p, loadedResearch.advisors, "Agent Memory 选型", "research", ["mcp__vortex"]);
   assert.match(dispatch, /前沿技术只读调研团/);
   assert.match(dispatch, /agent_send/);
   assert.match(dispatch, /frontier-rd/);
@@ -834,7 +904,7 @@ test("buildAdvisorBrief supports deliverable types, exclude, peer roster, and ch
   const verifyBrief = buildAdvisorBrief(p, roster[2], "校验与反例", "research", undefined, roster);
   assert.match(verifyBrief, /强制输出格式（校验、评测与成本模型）/);
 
-  const dispatch = buildAdvisoryDispatchPrompt(p, roster, "混合定位调研", undefined, "research", ["mcp__vortex"]);
+  const dispatch = buildAdvisoryDispatchPrompt(p, roster, "混合定位调研", "research", ["mcp__vortex"]);
   assert.match(dispatch, /权威上下文自动注入/);
   assert.match(dispatch, /软屏障汇合/);
   assert.match(dispatch, /无需抄写长任务包/);

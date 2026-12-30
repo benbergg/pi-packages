@@ -4,7 +4,7 @@ import type { Choices } from "./choice.ts";
 import { logEvent } from "./diagnostics.ts";
 import { capabilityGrantSchema } from "./governance.ts";
 import { pendingDocs } from './quality.ts';
-import { computeWorkspaceDiffFingerprint } from "./risk.ts";
+import { computeWorkspaceDiffFingerprint, findStaleVerifiedMilestones } from "./risk.ts";
 import {
   docImpact, reopen,
   adoptionModes,
@@ -167,6 +167,19 @@ function registerImpact(change: Change, documents: Change['documents']) {
   change.documents.push(...documents);
 }
 
+export const executionHandoff = "若已到约定停点，先汇报等待；否则在当前授权范围内继续实施并逐项验证，无需重复申请已有权限。";
+
+export function verifiedSummary(p: Plan) {
+  return `已保存 · ${phase(p)}（全部 ${p.milestones.length} 项里程碑已通过）`;
+}
+
+export function acceptanceHint(p: Plan, fingerprint?: string) {
+  const stale = findStaleVerifiedMilestones(p, fingerprint);
+  return stale.length
+    ? `验证基线已变化：${stale.join('、')}。请先核对差异，相关项补验，无关项用 verify(reuse) 逐项说明依据。`
+    : "核对交付证据并处理评审意见后，用 plan_record accept 发起验收。";
+}
+
 export async function record(
   p: Plan,
   u: Update,
@@ -175,6 +188,7 @@ export async function record(
   save: (p: Plan) => void,
   askQuestion: Choices["askQuestion"],
   askQuestions?: Choices["askQuestions"],
+  onDeferred?: () => void,
 ) {
   if (!writable(p)) throw new Error("已结束的任务不可改写");
   let supersededCount = 0;
@@ -388,7 +402,11 @@ export async function record(
         if (!p.decisions.includes(entry)) p.decisions.push(entry);
         answered.push(items.length === 1 ? `用户选择：${answer}` : entry);
       }
-      if (!answered.length) return "问题尚未回答，保留为待决项";
+      if (answered.length < items.length) {
+        if (answered.length) save(p);
+        onDeferred?.();
+        return [...answered, "未答问题已保留，本轮停止追问。下次仅继续未答项。"].join("\n");
+      }
       if (needsDesign(p) && p.documents.design && !p.questions.length && p.pendingRevision !== "design") awaitDesignApproval(p);
       save(p);
       const hasPriorRejectionOrReplan = Boolean(
@@ -468,7 +486,8 @@ export async function record(
         throw new Error("仅在授权执行时，用 index+evidence 或 results 记录已验证的里程碑");
       const indices = [...entries, ...(u.reuse ?? [])].map(e => e.index);
       if (new Set(indices).size !== indices.length || indices.some(i => !p.milestones[i-1])) throw new Error('验证序号重复或不存在');
-      const blocked = pendingDocs(p).filter(d => indices.some(i => d.names.includes(p.milestones[i-1].name)));
+      const pending = pendingDocs(p);
+      const blocked = pending.filter(d => indices.some(i => d.names.includes(p.milestones[i-1].name)));
       if (blocked.length) throw new Error('请先同步：' + blocked.map(d => `${d.names.join('、')} ${d.path} #${d.section}`).join('；'));
       if (p.pendingFeedback && !u.affected?.length) throw new Error('验收反馈请用 affected 标明全部补修项，需求改变请 replan');
       if (u.affected?.length) {
@@ -499,27 +518,31 @@ export async function record(
           m.evidence = e.evidence;
         }
       }
-      if (p.milestones.every((m) => m.evidence) && !pendingDocs(p).length) {
+      const remaining = p.milestones.filter(m => !m.evidence);
+      if (!remaining.length && !pending.length) {
         if (u.affected?.length) delete p.codeAccepted;
         p.status = "acceptance_pending";
-        p.next = "核对验证结果后用 plan_record accept 验收并结项（/plan done 亦可）";
+        p.next = acceptanceHint(p, currentFp);
         save(p);
-        return `已保存 · ${phase(p)}（全部 ${p.milestones.length} 项里程碑已通过；请核对交付说明后直接调用 plan_record accept 发起验收，无需停下询问是否继续）`;
+        return `${verifiedSummary(p)}。${p.next}`;
       }
       p.status = 'executing';
       delete p.codeAccepted;
       if (p.autoReviewed) delete p.autoReviewed.execution;
-      p.next = '处理未通过项并复验';
-      save(p);
-      const passedCount = p.milestones.filter((m) => m.evidence).length;
-      const remaining = p.milestones.length - passedCount;
-      const nextTodo = p.milestones.find((m) => !m.evidence);
-      const hasFailed = entries.some((e) => e.outcome === "failed");
-      if (hasFailed) {
-        return `已保存 · ${phase(p)}（已完成 ${passedCount}/${p.milestones.length}，待完成 ${remaining} 项；若仍在已授权目录与风险红线内，请直接继续原地排障并复验，勿按单轮调试停下索要许可；仅在缺少外部凭据/环境或需越界修改时暂停）`;
+      const passedCount = p.milestones.length - remaining.length;
+      if (u.next?.trim()) {
+        p.next = u.next;
+      } else if (remaining.some(m => m.outcome === 'failed')) {
+        p.next = '若仍在已授权目录与风险红线内，请直接继续原地排障并复验，勿按单轮调试停下索要许可；缺少外部凭据、环境或需越界修改时暂停。';
+      } else if (pending.length) {
+        p.next = '请先同步变更涉及的文档。';
+      } else if (remaining[0].outcomeSource === 'verify') {
+        p.next = `${remaining[0].name} 未验证，按约定补验或说明遗留影响。`;
+      } else {
+        p.next = `下一项：${remaining[0].name}；${executionHandoff}`;
       }
-      const nextHint = nextTodo ? `，下一项：${nextTodo.name}` : "";
-      return `已保存 · ${phase(p)}（已完成 ${passedCount}/${p.milestones.length}${nextHint}；在已授权范围内请直接连续推进，勿机械停下询问）`;
+      save(p);
+      return `已保存 · ${phase(p)}（已完成 ${passedCount}/${p.milestones.length}，待完成 ${remaining.length} 项）。${p.next}`;
     }
   }
   save(p);

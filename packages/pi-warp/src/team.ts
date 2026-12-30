@@ -102,6 +102,12 @@ export function resolveTaskTimeoutMs(): number {
   return DEFAULT_TASK_TIMEOUT_MS;
 }
 
+function mergeMemberActivity(item: RecordItem, status: MemberStatus) {
+  if (!item.report && item.taskId === status.taskId && status.activity && status.activity.at >= item.activity.at) {
+    item.activity = status.activity;
+  }
+}
+
 export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = attachWorker) {
   const assignments = new Map<string, RecordItem>();
   const members = new Map<string, Workspace>();
@@ -549,13 +555,14 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
           }, 'crashed');
           continue;
         }
+        mergeMemberActivity(item, status);
         if (timeoutMs > 0 && now - item.activity.at >= timeoutMs) {
           void contact(room, item.name, '', '/abort').catch(() => {});
           handleIncomingReport({
             name: item.name,
             taskId: item.taskId,
             status: '失败',
-            text: `成员 ${item.name} 超过 ${Math.round(timeoutMs / 1000)}s 无进展（Watchdog 超时回收）`,
+            text: `成员 ${item.name} 超过 ${Math.floor((now - item.activity.at) / 1000)}s 无进展（Watchdog 超时回收），最后活动：${item.activity.event}`,
           }, 'timeout');
         }
       }
@@ -567,9 +574,7 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
   function ensureWatchdog() {
     if (team?.name !== 'main' || watchdogTimer) return;
     if (!hasPendingMembers()) return;
-    watchdogTimer = setInterval(() => {
-      void runWatchdogSweep();
-    }, resolveWatchdogIntervalMs());
+    watchdogTimer = setInterval(runWatchdogSweep, resolveWatchdogIntervalMs());
     watchdogTimer.unref?.();
   }
 
@@ -612,7 +617,7 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
         if (name !== 'main') return;
         const item = assignments.get(update.taskId);
         if (!item || item.name !== update.name || item.report) return;
-        if (update.activity && typeof update.activity.at === 'number' && typeof update.activity.event === 'string') {
+        if (update.activity && typeof update.activity.at === 'number' && update.activity.at >= item.activity.at && typeof update.activity.event === 'string') {
           item.activity = update.activity;
           refreshTracker();
         }
@@ -684,6 +689,10 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
       }
     } else if (active.phase === 'collecting' && (message.role === 'user' ||
         (message.role === 'custom' && message.customType === 'warp-team'))) active.phase = 'frozen';
+  });
+
+  pi.on('tool_execution_start', ({ toolName }) => {
+    if (active?.phase === 'collecting') pushActivity(`工具开始 ${toolName}`);
   });
 
   pi.on('tool_result', ({ toolName }) => {
@@ -1078,14 +1087,15 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     const target = taskId ? assignments.get(taskId)?.name : filter;
     if (taskId && (!target || (filter && target !== filter))) return { text: '未找到任务', reports: [] };
     const states = await Promise.all([...names].filter(name => !target || name === target).map(async name => {
-      const { state, taskId: currentId, activity } = await memberStatus(room, name);
+      const status = await memberStatus(room, name);
+      const { state } = status;
       const workspace = members.get(name);
       const items = history.filter(item => item.name === name && (!taskId || item.taskId === taskId));
       const latest = items.findLast(item => item.delivery === 'submitted');
       const visible = items.filter(item => filter || taskId || item === latest || item.delivery !== 'submitted');
       const text = [`${name}: ${state}`, ...(workspace ? [describe(workspace)] : []), ...visible.map(item => {
         const result = item.report ? describeReport(item.report) : `${item.delivery} ${state === 'offline' ? '结果未知' : '尚未收到'}`;
-        if (!item.report && item.taskId === currentId && activity && activity.at >= item.activity.at) item.activity = activity;
+        mergeMemberActivity(item, status);
         return `${item.taskId} 任务：${item.task}\n${recent(item.activity)}\n回报：${result}`;
       })].join('\n');
       const view = target ? undefined : memberView(name, state, workspace?.mode, visible, recent);

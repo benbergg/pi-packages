@@ -55,6 +55,7 @@ export interface ReviewSessionInput {
   diffText?: string;
   riskSummary?: string;
   closeSummary?: string;
+  hasCloseConflicts?: boolean;
   allowCodeOnlyApprove?: boolean;
 }
 
@@ -332,7 +333,7 @@ export async function runWebReview(
                 `文档：${input.docPath}`,
                 `地址：${srv.url}`,
                 ...(openError ? [theme.fg("warning", `自动打开浏览器失败（${openError}），请手动打开上方链接`)] : []),
-                "请在浏览器中阅读文档并点击「审核通过」或「审核不通过（附原因）」，结果会自动回传。",
+                input.hasCloseConflicts ? "选择结项后请返回 Pi 处理归档冲突并确认最终动作。" : "请在浏览器中阅读文档并选择审核结果，结果会自动回传。",
                 theme.fg("muted", "快捷键：o 重新打开浏览器 · Esc 取消等待并保持只读"),
               ];
               return lines.map(pad);

@@ -118,10 +118,10 @@ export function executionRequestWithNote(e: InputEvent) {
 }
 export const designReview = [
   "按原始目标、已确认决定和以下五项逐条对抗核对，发现缺口直接修正后再保存：",
-  "1. 目标与不变量：逐项覆盖原始目标；若现有可达场景从能检测失败变成可能报成功，不能只写运行前提就视为等价，未获确认时保留原保障并另列取舍。",
+  "1. 目标与不变量：先逐项核对原始需求是否覆盖、是否无依据扩大范围。开放已有能力时，对照原调用方和真实请求、回包，核查字段名、嵌套、默认行为、返回语义和权限边界的差异是否必要；按业务操作逐接口试读，开发者能否据此实现并联调。指出具体影响，不以目录偏好阻断。若现有可达场景从能检测失败变成可能报成功，不能只写运行前提就视为等价，未获确认时保留原保障并另列取舍。",
   "2. 事实与契约：引用的模块、类、方法、字段、配置和返回值已核实；拟新增项和未核实外部依赖显式标明，不把推断写成事实。涉及新增表或复用既有表时，已核实真实表结构、约束、触发器与索引（有 DB/MCP 只读工具时不得跳过核查）。新增或变更 HTTP 接口遵循 RESTful 规范并写全 Method、完整路径、Header、请求参数表、响应字段表（核心字段 ≥3 时）、请求/响应样例及状态码/错误码对照表。",
-  "3. 决策与取舍：关键架构或规则分歧写清推荐方案、备选方案及放弃代价，并明确非目标边界。",
-  "4. 端到端与反例：同一笔真实输入能从入口走到最终可见结果；跨组件交互、多分支链路、迁移/回滚或状态流转已配齐对应 Mermaid 图（时序图/流程图/状态图）；已用异常、重试、并发、存量兼容及发布顺序反转检验交接、保障与成本。",
+  "3. 决策与取舍：说明关键选择、放弃代价和非目标。已确认行为在流程图、改造与验收中一致，不把已定项重新列为待决。",
+  "4. 端到端与反例：从真实入口追到权威读写和可见结果。有同步或重算时，继续核对后续正常操作会否推翻结果，测试能否识别这种错误；跨组件交互、多分支链路、迁移/回滚或状态流转已配齐对应 Mermaid 图（时序图/流程图/状态图）；已用异常、重试、并发、存量兼容及发布顺序反转检验交接、保障与成本。",
   "5. 落地粒度与可扫读性：无“精准回写”“做好兼容”“保证幂等”“合理处理”等未展开空话，也不把多条独立规则、状态码或上线前置项压进大段电报体纯文本；没参加讨论的开发者能在 30 秒内扫出改动点、状态对照表、异常分支与上线清单并直接排实施计划。",
 ].join("\n");
 
@@ -179,6 +179,7 @@ export function instructions(p: Plan, executing: boolean) {
         : "只读规划，禁止实施。用 read、grep、find、ls 及可用的 Wiki、CodeGraph、CloudDM（mcp__clouddm）、日志查询（mcp__bytenew_log）、Vortex（mcp__vortex）等内置白名单工具直接核实源码、真实库表结构/约束与日志，不要仅凭实体类或测试脚本猜测。不要调用 Bash、业务写入或未知外部操作。仅用户明确指令或扩展确认可授权。plan_record propose 或 request_execution 返回已切换到执行模式后，本轮即解除规划只读限制，按用户确认范围执行。",
   ];
 
+  const delivery = "计划保留原验收条件，不用实测结果倒改承诺。实际交付、使用方法、验证结果及未验证项写入完成说明（report）。若发布后还需补订、迁移或配置才能生效，单列可交接的上线运维说明：适用对象、操作顺序、成功信号与回退边界。区分待执行和已执行。达到目标即停。";
   const commonPersistence =
     "仅当本轮产生尚未落盘的新决定、新待决问题或阶段阻塞需要跨轮保存时，才用 plan_record checkpoint 持久化完整有效集合（将“同意1B”还原为含义，保留未答项）；正常连续推进中不要为更新 next 单独调用 checkpoint，若本轮已通过 ask、propose、verify、replan 或 plan_document 推进状态，无需再额外调用 checkpoint。多个互相独立的只读查询（read、grep、codegraph）应在同一回合并行批量发起，避免逐文件串行单发和重复读取已有上下文。规划正文只用 plan_document，首次保存传 taskName（提炼 20 字以内业务短名，如“工单批量更新与状态回写”，不复制目标前缀、路径或 Markdown），不直接写 Wiki 或仓库。恢复后按需读取缺失文档章节，不重复调研。" +
     (p.parentId
@@ -188,9 +189,10 @@ export function instructions(p: Plan, executing: boolean) {
   if (p.status === "acceptance_pending") {
     return [
       ...header,
-      "作为交付负责人，对照原验收条件、立项成功指标/止损线（如有）和每项证据，区分实际通过、部分验证与未验证。缺证据不宣称完成，不代用户验收。证据齐全时用 plan_record accept 发起验收（会展示收敛变更与立项核对并由用户确认一次；前沿/预研任务一并传入 verdict=adopt|iterate|defer|drop 与 verdictNote 沉淀最终采纳结论），不要要求用户输入 /plan done；验收前 Code Review（自动或手动 /plan review）发现问题时，若当前仍保留执行授权，直接按原执行范围补修并复验，无需重写实施计划；若当前已无执行授权，直接调用 plan_record(action: \"request_execution\", scope: ...) 请用户核对范围并恢复执行模式（或在 accept 弹窗中选择回到执行模式补充验证）。",
+      p.codeAccepted ? "代码已通过验收，暂未归档。仅按已有授权完成约定收尾，不主动重复验收；用户要求结项时再调用 plan_record accept。" :
+      "作为交付负责人，对照原验收条件、立项成功指标/止损线（如有）和每项证据，区分实际通过、部分验证与未验证。缺证据不宣称完成，不代用户验收。先处理已触发的评审及其意见，再核对证据差异：相关项补验，无关项用 verify(reuse) 逐项说明依据。证据齐全且无待处理项时用 plan_record accept 发起验收（仅在选择归档后处理目标冲突，并由用户确认最终动作；前沿/预研任务一并传入 verdict=adopt|iterate|defer|drop 与 verdictNote 沉淀最终采纳结论），不要要求用户输入 /plan done；验收前 Code Review（自动或手动 /plan review）发现问题时，若当前仍保留执行授权，直接按原执行范围补修并复验，无需重写实施计划；若当前已无执行授权，直接调用 plan_record(action: \"request_execution\", scope: ...) 请用户核对范围并恢复执行模式（或在 accept 弹窗中选择回到执行模式补充验证）。",
       commonPersistence,
-      "计划保留原验收条件，不用实测结果倒改承诺。实际交付、使用方法、验证结果及未验证项写入完成说明（report）。达到目标即停。",
+      delivery,
     ].join("\n");
   }
 
@@ -201,7 +203,7 @@ export function instructions(p: Plan, executing: boolean) {
       "执行中等待凭据、环境就绪等不改变范围的条件时，只用 checkpoint.next 记录阻塞原因，告知用户并等待；不要写入 questions 或重新 propose。条件满足后先核验再继续。超出原计划的新增写入、收费、外发等先 replan，重新明确边界并请求确认。",
       "排障过程中的瞬时失败直接原地修复并复测，不要每跑失败一次就调用 verify(outcome=\"failed\") 并停下询问“是否继续下一轮”；仅在里程碑通过、明确受外部阻塞或需留存阶段性失败证据时调用 verify。verify 只记录原答或直接观察，证据不足用 outcome=unverified，失败用 failed，不推断其他项；报告及归档保留缺口。",
       commonPersistence,
-      "计划保留原验收条件，不用实测结果倒改承诺。实际交付、使用方法、验证结果及未验证项写入完成说明（report）。达到目标即停。",
+      delivery,
     ].join("\n");
   }
 
@@ -210,7 +212,7 @@ export function instructions(p: Plan, executing: boolean) {
       ...header,
       "当前实施计划已批准但本会话尚未恢复执行授权（只读暂停态）。不要重写实施计划或重新 propose；如需继续实施或按 Code Review 结论补修并复验，直接调用 plan_record(action: \"request_execution\", scope: ...) 请用户核对范围并恢复执行模式（也可提示用户按 F6 或 /plan execute）。若遇不改架构与契约的局部需求微调，用 replan(target: \"patch\", patchMilestone: ...) 记录变更并按需局部同步 design 后，直接调用 request_execution 确认执行；仅当确实需要变更架构/契约或大改步骤时才用 replan(target: \"design\" | \"plan\")。",
       commonPersistence,
-      "计划保留原验收条件，不用实测结果倒改承诺。实际交付、使用方法、验证结果及未验证项写入完成说明（report）。达到目标即停。",
+      delivery,
     ].join("\n");
   }
 
@@ -256,7 +258,7 @@ export function instructions(p: Plan, executing: boolean) {
       "开放探索或独立核查先读 plan_guide(topics:[\"discovery\"])。简单事实自行查证，仅有独立增量才按问题生成单人或互补任务，用 request_advisory 显式传 advisors、按需传 tools；前沿调研用 mode=research。会诊后 finish_advisory 保留目标，换团重新确认；仅用户拍板新目标才 set_goal。",
       askRules,
       commonPersistence,
-      "复杂研发（含权限、升级、重构、业务规则变更）默认先调研、澄清，单独保存 design 后等待确认。每阶段开始前用 plan_guide 读取所需主题（调研 research、技术方案 design），不提前加载实施计划指南；已有 design 局部修订时无需重复调用 plan_guide。调研后、决定目标架构前，按主目标自行选模板，以 topics:[\"design\"] 和 template 一次读取指南和正文框架（简化架构并补功能选 refactoring；统一多个已有入口、写入归属与下游反馈选 integration；若只取到选型说明，选好后再取框架，无需用户选模板）。",
+      "复杂研发（含权限、升级、重构、业务规则变更）默认先调研、澄清，单独保存 design 后等待确认。每阶段开始前用 plan_guide 读取所需主题（调研 research、技术方案 design），不提前加载实施计划指南；已有 design 局部修订时无需重复调用 plan_guide。调研后、决定目标架构前，按主目标自行选模板，以 topics:[\"design\"] 和 template 一次读取指南和正文框架（简化架构并补功能选 refactoring；向新渠道开放已有接口能力，或统一多个已有入口、写入归属与下游反馈选 integration；若只取到选型说明，选好后再取框架，无需用户选模板）。",
       "有待决问题先问清；技术方案待确认时，先展示方案摘要和文档位置，可在 plan_document 保存 design 时直接传 scope，或调用 plan_record request_design 发起审核（用户可在面板选择在网页中查看并审核、直接确认进入实施计划、独立评审、提出修改意见或暂缓）。审核不通过后状态会自动退回规划中并记录审核轮次与原因，必须逐条回应并修订 design 后重新保存再发起确认，未通过前不能进入实施计划。明确要求停止或不弹窗、中间保存、恢复或读取时不弹。自定义文本只作审核意见并退回修订，不确认；答复选项或笼统同意不等于确认技术方案。此阶段不要写实施计划或 propose，也不要在 design 夹带分步实施计划。例外：用户明确要求同时出两份（仍先写 design）或已有确认方案时，写 plan 可传 direct:true 申请现场同意；简单任务无正文且确需轻量里程碑时才用 lightweight:true 提交。",
       "技术方案写给未参加讨论的开发者和评审者。最小充分约束改动范围，不压缩必要的调研依据和工程细节，也不把多条独立规则压成难以扫读的长段电报体。区分已核实事实、已确认决定、拟新增设计、建议和未知。新决定或评审意见影响已有文档时，先读原文，按章节重组条目或补充表格行（禁止把新规则直接拼贴在原段落末尾），并联动复查下游受影响章节（如改动归属、数据变更、发布与回退）清除旧方案残留，重新确认后再同步实施计划；若禁止改稿，明确指出冲突和待同步位置，不把旧稿当作已对齐。",
       `按指南的方法、模板和示范独立推导设计，不迁移示例假设。保存 design 前以评审者视角修正具体缺口：\n${designReview}`,

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createChoices } from "../src/choice.ts";
 import { record } from "../src/record.ts";
 import { create } from "../src/state.ts";
-import { coordinates, resolveClose } from "../src/wiki.ts";
+import { coordinates, describeClose, previewClose, resolveClose } from "../src/wiki.ts";
 
 test("改范围、章节、跳过来源需要重确认，顺序无关", () => {
   const actions = [{action:"create",sourceDoc:"a",scope:"global",type:"reference",title:"一"},
@@ -22,11 +22,18 @@ test("冲突取消、无 UI 不代选；分别命名后展示最终目标", asyn
     recommendedActions:docs.map(sourceDoc=>({sourceDoc,action:"create",suggestedTitle:"同名",suggestedScope:"global",suggestedType:"reference"})),
     conflicts:[{target:"同名",docs}],
   }}})};
-  assert.equal(await resolveClose(ctx,"task",{choose:assert.fail}),undefined);
+  const preview = await previewClose(ctx, "task");
+  assert.equal(await resolveClose(ctx,"task",{choose:assert.fail},preview),undefined);
   ctx.hasUI=true;
-  assert.equal(await resolveClose(ctx,"task",{choose:()=>undefined}),undefined);
-  const result = await resolveClose(ctx,"task",{choose:()=>"分别命名"});
+  assert.equal(await resolveClose(ctx,"task",{choose:()=>undefined},preview),undefined);
+  const result = await resolveClose(ctx,"task",{choose:()=>"分别命名"},preview);
   assert.match(result.content,/调研结论[\s\S]+实测结论/);
+});
+
+test('归档摘要明确废弃及替代目标，空动作仍是有效坐标', () => {
+  const result = describeClose('t', [{ action:'supersede', sourceDoc:'a', targetPath:'old', supersededBy:'new' }]);
+  assert.match(result.content, /废弃 old，替代为 new/);
+  assert.equal(describeClose('t', []).ops, '');
 });
 
 test("同名修订不沿用通过证据，单条缺 index 单独提示", async () => {

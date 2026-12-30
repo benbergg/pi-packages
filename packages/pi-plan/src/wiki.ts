@@ -66,9 +66,13 @@ export function coordinates(taskId: string, actions: readonly Record<string, unk
   }).map(a => JSON.stringify(a)).sort().join("\n");
 }
 
-export async function resolveClose(ctx: ExtensionToolContext, taskId: string, choices: Choices) {
+export async function previewClose(ctx: ExtensionToolContext, taskId: string) {
   const { details } = await wiki(ctx, "wiki_task_close_preview", {taskId});
   if (!Value.Check(closePreview, details)) throw new Error("未取得归档建议，请重新预览");
+  return details;
+}
+
+export async function resolveClose(ctx: ExtensionToolContext, taskId: string, choices: Choices, details: Awaited<ReturnType<typeof previewClose>>) {
   let actions = details.recommendedActions;
   for (const {target, docs} of details.conflicts ?? []) {
     if (!ctx.hasUI) return;
@@ -85,11 +89,16 @@ export async function resolveClose(ctx: ExtensionToolContext, taskId: string, ch
       }
     } else return;
   }
+  return describeClose(taskId, actions);
+}
+
+export function describeClose(taskId: string, actions: Record<string, unknown>[]) {
   const ops = coordinates(taskId, actions, true);
   const content = actions.map(a => {
     const sources = Array.isArray(a.sourceDocs) ? a.sourceDocs.join("、") : a.sourceDoc;
     if (a.action === "skip") return `仅归档：${sources}`;
     if (a.action === "create") return `新建 ${a.lib ?? "global"}/${a.suggestedScope}/${a.suggestedType}/${a.suggestedTitle} ← ${sources}`;
+    if (a.action === "supersede") return `废弃 ${a.targetPath}${a.supersededBy ? `，替代为 ${a.supersededBy}` : ""} ← ${sources}`;
     return `合并到 ${a.targetPath}${a.suggestedSection ? ` #${a.suggestedSection}` : ""} ← ${sources}`;
   }).join("\n");
   return { ops, content: content || "仅归档，不写入正式知识库" };

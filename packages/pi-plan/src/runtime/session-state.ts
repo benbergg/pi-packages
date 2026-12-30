@@ -26,6 +26,7 @@ export interface AdvisoryMemberState {
 }
 
 export interface AdvisoryGrant {
+  strictModelArgs?: true;
   cwd: string;
   scope: string;
   mode: AdvisoryMode;

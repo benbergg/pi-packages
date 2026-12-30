@@ -142,7 +142,8 @@ test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop gu
   );
   assert.match(partialPassMsg, /已完成 1\/2/);
   assert.match(partialPassMsg, /下一项：M2 批量对比/);
-  assert.match(partialPassMsg, /直接连续推进/);
+  assert.match(partialPassMsg, /约定停点.*等待.*否则.*继续/);
+  assert.ok(partialPassMsg.includes(p.next));
 
   const allPassMsg = await record(
     p,
@@ -174,6 +175,29 @@ test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop gu
     noopAsk,
   );
   assert.doesNotMatch(decisionCheckpointMsg, /无需每步单独调用 checkpoint/);
+});
+
+test("部分通过后恢复：停点优先，后续任务不是失败项；重授仅保留新范围", async () => {
+  const p = create("逐项交接", "/tmp/demo", "local");
+  p.status = "executing";
+  p.scope = "每项完成后停下汇报评审";
+  p.milestones = ["输入", "选靶", "测量"].map(name => ({ name }));
+  let saved;
+  const verify = (index, outcome) => record(p, { action: "verify", index, outcome, evidence: "实测记录" },
+    { cwd: p.cwd }, true, value => { saved = structuredClone(value); }, async () => undefined);
+  for (const index of [1, 2]) {
+    const msg = await verify(index, "passed");
+    assert.match(saved.next, /约定停点.*等待.*否则.*继续/);
+    assert.ok(saved.next.includes(p.milestones[index].name));
+    assert.ok(msg.includes(saved.next));
+    assert.ok(instructions(saved, true).includes(saved.next));
+    assert.doesNotMatch(saved.next, /未通过|复验/);
+  }
+  p.scope = "仅执行测量";
+  const msg = await verify(3, "unverified");
+  assert.match(msg, /未验证/);
+  assert.doesNotMatch(instructions(saved, false), /每项完成后停下汇报评审/);
+  assert.equal(saved.status, "executing");
 });
 
 test("P1-7: policy instructions enforce PoC MVP-first vertical slice, parallel reads, and anti-micro-stop debugging", () => {
