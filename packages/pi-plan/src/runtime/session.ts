@@ -158,6 +158,7 @@ export function createSession(pi: ExtensionAPI) {
     display(ctx);
   }
   function finish(ctx: ExtensionContext, p: Plan) {
+    if (p.status === "completed") session.requireAdvisorySettled();
     clearAdvisoryState(p.id);
     save(p);
     if (p.status === "completed" && p.parentId) {

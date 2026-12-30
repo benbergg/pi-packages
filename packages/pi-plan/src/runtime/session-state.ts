@@ -88,6 +88,11 @@ export class PlanSessionState {
     return pending;
   }
 
+  requireAdvisorySettled(): void {
+    const pending = this.pendingAdvisoryMembers();
+    if (pending.length) throw new Error(`仍有未回报成员：${pending.join("、")}，请等待回报或中止后先用 finish_advisory 收尾。`);
+  }
+
   resetTurnFlags(): void {
     this.archiveScopeAskedThisTurn = false;
     this.gateBlockedThisTurn = false;

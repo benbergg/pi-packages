@@ -23,11 +23,11 @@ export const capabilityGrantSchema = Type.Object(
     allowBash: Type.Optional(Type.Boolean({ description: "是否允许执行 Bash 命令，默认 true" })),
     externalPolicy: Type.Optional(
       Type.Enum(["none", "readonly", "budgeted"] as const, {
-        description: "外部工具/网络外发策略：none（禁止非只读外部工具）、readonly（仅只读）、budgeted（按预算放行）",
+        description: "MCP 外发策略：none（禁止）、readonly（仅只读）、budgeted（允许，预算仅作治理预警）",
       }),
     ),
-    maxExternalCalls: Type.Optional(Type.Integer({ minimum: 0, description: "允许的外部模型/接口调用上限" })),
-    maxCostUsd: Type.Optional(Type.Number({ minimum: 0, description: "允许的最高成本上限（美元）" })),
+    maxExternalCalls: Type.Optional(Type.Integer({ minimum: 0, description: "外部调用次数约定，不自动计数或拦截" })),
+    maxCostUsd: Type.Optional(Type.Number({ minimum: 0, description: "重议时的成本预警阈值（美元），非硬限额" })),
   },
   { additionalProperties: false },
 );
@@ -113,13 +113,13 @@ export function formatCapabilityGrant(grant?: CapabilityGrant): string {
   if (grant.externalPolicy) {
     const extLabel =
       grant.externalPolicy === "none"
-        ? "禁止非只读外发"
+        ? "禁止 MCP 外发"
         : grant.externalPolicy === "readonly"
-          ? "仅只读外部工具"
-          : "按预算外发";
+          ? "仅只读 MCP 调用"
+          : "允许 MCP 外发，预算仅作治理预警";
     parts.push(`外发策略：${extLabel}`);
   }
-  if (grant.maxExternalCalls !== undefined) parts.push(`外部调用上限：${grant.maxExternalCalls}`);
-  if (grant.maxCostUsd !== undefined) parts.push(`预算上限：$${grant.maxCostUsd.toFixed(2)}`);
+  if (grant.maxExternalCalls !== undefined) parts.push(`外部调用约定（不自动计数）：${grant.maxExternalCalls}`);
+  if (grant.maxCostUsd !== undefined) parts.push(`重议时预算预警：$${grant.maxCostUsd.toFixed(2)}`);
   return parts.join(" ｜ ");
 }

@@ -108,6 +108,7 @@ export function createApproval({ pi, session, get, update, display, choices }: T
   }
   function approveDesign(ctx: ExtensionContext, p: Plan, note?: string, decision: 'continue' | 'design_only' = 'continue') {
     const task = projectTaskReadModel(p);
+    session.requireAdvisorySettled();
     const result = decision === 'design_only' ? designDelivery(task) : designConfirmation(task);
     if (!result.allowed) throw new Error(result.reason);
     session.researchGrant = undefined;

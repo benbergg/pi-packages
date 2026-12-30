@@ -222,7 +222,7 @@ export async function record(
       (u.goal.trim() !== p.goal || (!u.decisions && p.decisions.some(d => !d.startsWith(`锁定本轮目标：${p.goal}`))))))
     p.decisionRevision = (p.decisionRevision ?? 0) + 1;
   if (u.decisions) p.decisions = u.decisions;
-  if (u.decisionsAppend) {
+  if (u.decisionsAppend && (u.action !== "set_goal" || u.decisions)) {
     const seen = new Set(p.decisions.map(normalizeDecisionKey));
     for (const item of u.decisionsAppend) {
       const key = normalizeDecisionKey(item);
@@ -490,7 +490,8 @@ export async function record(
       for (const e of entries) {
         const m = p.milestones[e.index - 1];
         const passing = (!e.outcome || e.outcome === 'passed') && e.evidenceType !== 'self_report';
-        const dispatch = p.dispatches?.find(d => e.toolRef === d.taskId || e.toolRef === `warp:${d.taskId}`);
+        const refs = [e.toolRef?.trim(), e.evidence.trim()];
+        const dispatch = p.dispatches?.find(d => refs.includes(d.taskId) || refs.includes(`warp:${d.taskId}`));
         if (passing && (dispatch || e.toolRef?.startsWith('warp:'))) {
           const stale = dispatch && dispatch.dispatchedAtRevision < (p.decisionRevision ?? 0);
           throw new Error(`${stale ? 'stale_report · 过时参考' : '成员回报'}不能作为验证证据，请主控独立 verify：${m.name}`);
