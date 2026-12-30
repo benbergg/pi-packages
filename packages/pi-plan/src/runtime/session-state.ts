@@ -1,3 +1,4 @@
+import type { WarpAbortedEvent } from "../../../pi-protocol/index.ts";
 import type { AdvisoryMode, AdvisorSpec } from "../advisory.ts";
 import type { CapabilityGrant } from "../governance.ts";
 import type { ExtractedLedger } from "../ledger.ts";
@@ -20,6 +21,7 @@ export interface AdvisoryMemberState {
   brief: string;
   status: "approved" | "dispatched" | "reported" | "aborted";
   taskId?: string;
+  abortReason?: Exclude<WarpAbortedEvent["reason"], "manual">;
   extracted?: ExtractedLedger;
 }
 

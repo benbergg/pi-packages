@@ -263,6 +263,38 @@ function policy(f) {
   return snapshot;
 }
 
+test("finish_advisory restores Watchdog reasons and isolates them by task", async t => {
+  const f = await setupSession(t, { withWarp: true });
+  const p = create("核对中止原因", f.cwd, "local");
+  save(p);
+  const resume = `/plan resume ${p.id.slice(0, 8)}`;
+  await f.session.prompt(resume);
+  f.answers.push("允许并发专家会诊（Warp 只读成员）");
+  const advisors = [...sample, { name: "retry", role: "复核", focus: "复核结论" }, { name: "cost", role: "成本", focus: "比较成本" }];
+  assert.equal((await record(f, { action: "request_advisory", scope: "核对中止原因", advisors })).isError, false);
+  for (const [name, reason] of [["agent-dx", "timeout"], ["browser-core", "crashed"], ["retry", "timeout"]]) {
+    const task = { name, taskId: name };
+    f.eventBus.emit("pi-warp:dispatched", task);
+    f.eventBus.emit("pi-warp:aborted", { ...task, reason });
+    f.eventBus.emit("pi-warp:reported", { ...task, status: "失败" });
+    f.eventBus.emit("pi-warp:aborted", { ...task, reason: "closed" });
+  }
+  const retry = { name: "retry", taskId: "new" };
+  f.eventBus.emit("pi-warp:dispatched", retry);
+  f.eventBus.emit("pi-warp:aborted", { ...retry, taskId: "retry", reason: "closed" });
+  f.eventBus.emit("pi-warp:reported", { ...retry, status: "失败", text: "Watchdog 超时" });
+  const success = { name: "cost", taskId: "done" };
+  f.eventBus.emit("pi-warp:dispatched", success);
+  f.eventBus.emit("pi-warp:reported", { ...success, status: "已回报" });
+  await f.session.prompt(resume);
+  const text = (await record(f, { action: "finish_advisory" })).result.content[0].text;
+  assert.match(text, /agent-dx：无进展超时/);
+  assert.match(text, /browser-core：离线或进程异常退出/);
+  assert.match(text, /retry：失败、中止或未完成/);
+  assert.match(text, /cost：已回报/);
+  assert.equal(policy(f).grant, undefined);
+});
+
 test("finish_advisory waits for matching terminal events, retries failed cleanup and preserves the plan", async t => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("只验证假设", f.cwd, "local");
@@ -298,7 +330,10 @@ test("finish_advisory waits for matching terminal events, retries failed cleanup
   assert.deepEqual(closed, []);
   assert.ok(policy(f).grant);
   rmdirSync(path);
-  assert.match((await record(f, finish)).result.content[0].text, /unused：未派发/);
+  const summaryText = (await record(f, finish)).result.content[0].text;
+  assert.match(summaryText, /unused：未派发/);
+  assert.match(summaryText, /browser-core：成员已关闭/);
+  assert.match(summaryText, /agent-dx：失败、中止或未完成/);
   assert.deepEqual(closed, [[first.name, second.name]]);
   assert.equal(policy(f).grant, undefined);
   assert.equal(policy(f).allowedTools, undefined);

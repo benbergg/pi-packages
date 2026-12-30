@@ -1066,6 +1066,7 @@ export default function planExtension(pi: ExtensionAPI) {
     if (state) {
       state.status = "dispatched";
       state.taskId = d.taskId;
+      delete state.abortReason;
       if (current) saveAdvisoryState(current.id, advisoryGrant);
     }
   });
@@ -1164,6 +1165,7 @@ export default function planExtension(pi: ExtensionAPI) {
     const state = d.name ? advisoryGrant.members.get(d.name) : undefined;
     if (state?.status === "dispatched" && state.taskId === d.taskId && d.reason !== "manual") {
       state.status = "aborted";
+      state.abortReason = d.reason;
       if (current) saveAdvisoryState(current.id, advisoryGrant);
     }
   });
@@ -1787,8 +1789,12 @@ export default function planExtension(pi: ExtensionAPI) {
         if (!advisoryGrant) return output("无活动会诊，无需撤权。");
         const pending = pendingAdvisoryMembers();
         if (pending.length) throw new Error(`仍有未回报成员：${pending.join("、")}，等待终态后再收尾。`);
-        const outcomes = [...advisoryGrant.members].map(([name, m]) =>
-          `${name}：${m.status === "approved" ? "未派发" : m.status === "reported" ? "已回报" : "失败、中止或未完成"}`);
+        const reasons = { timeout: "无进展超时", crashed: "离线或进程异常退出", closed: "成员已关闭" };
+        const outcomes = [...advisoryGrant.members].map(([name, m]) => {
+          if (m.status === "approved") return `${name}：未派发`;
+          if (m.status === "reported") return `${name}：已回报`;
+          return `${name}：${m.abortReason ? reasons[m.abortReason] : "失败、中止或未完成"}`;
+        });
         closeAdvisory(p.id, true);
         return output(`会诊授权已撤销，已请求关闭本轮派发过的共享成员，原目标不变。${outcomes.join("；")}`);
       }
