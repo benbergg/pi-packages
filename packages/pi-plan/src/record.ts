@@ -6,7 +6,7 @@ import { capabilityGrantSchema } from "./governance.ts";
 import { pendingDocs } from './quality.ts';
 import { computeWorkspaceDiffFingerprint, findStaleVerifiedMilestones } from "./risk.ts";
 import {
-  docImpact, reopen,
+  docImpact, evidenceSource, reopen,
   adoptionModes,
   adoptionVerdicts,
   awaitDesignApproval,
@@ -108,8 +108,9 @@ export const recordSchema = Type.Object(
     ),
     outcome: Type.Optional(Type.Enum(["passed", "failed", "unverified"])),
     evidence: Type.Optional(text),
+    ...evidenceSource,
     results: Type.Optional(
-      Type.Array(Type.Object({ index: Type.Integer({ minimum: 1 }), evidence: text, outcome: Type.Optional(Type.Enum(["passed", "failed", "unverified"])) }), {
+      Type.Array(Type.Object({ index: Type.Integer({ minimum: 1 }), evidence: text, ...evidenceSource, outcome: Type.Optional(Type.Enum(["passed", "failed", "unverified"])) }), {
         minItems: 1,
         description: "verify 一次记录多条里程碑证据，与 index/evidence 互斥",
       }),
@@ -474,9 +475,10 @@ export async function record(
     }
     case "verify": {
       if (!u.results && !u.reuse && u.index === undefined) throw new Error("单条 verify 缺少 index");
+      if (u.index === undefined && (u.evidenceType || u.toolRef)) throw new Error('evidenceType 和 toolRef 请随单条 index 或 results 逐项填写');
       if (u.results && (u.index !== undefined || u.evidence !== undefined || u.outcome !== undefined))
         throw new Error("verify 用 index+evidence 或 results，不要同时传");
-      const entries = u.results ?? (u.index !== undefined && u.evidence ? [{ index: u.index, evidence: u.evidence, outcome: u.outcome }] : []);
+      const entries = u.results ?? (u.index !== undefined && u.evidence ? [{ index: u.index, evidence: u.evidence, outcome: u.outcome, evidenceType: u.evidenceType, toolRef: u.toolRef }] : []);
       if (
         !authorized ||
         (p.status !== "executing" && p.status !== "acceptance_pending") ||
@@ -506,9 +508,15 @@ export async function record(
         delete m.reuse;
         if (currentFp) m.verifiedFingerprint = currentFp;
         else delete m.verifiedFingerprint;
-        if (e.outcome && e.outcome !== "passed") {
+        if (e.evidenceType) m.evidenceType = e.evidenceType;
+        else delete m.evidenceType;
+        if (e.toolRef) m.toolRef = e.toolRef;
+        else delete m.toolRef;
+        // 自述不是验证通过的证据；明确失败仍保留失败结论。
+        const outcome = e.evidenceType === 'self_report' && e.outcome !== 'failed' ? 'unverified' : e.outcome;
+        if (outcome && outcome !== "passed") {
           delete m.evidence;
-          m.outcome = e.outcome;
+          m.outcome = outcome;
           m.outcomeSource = 'verify';
           m.observation = e.evidence;
         } else {
@@ -536,6 +544,8 @@ export async function record(
         p.next = '若仍在已授权目录与风险红线内，请直接继续原地排障并复验，勿按单轮调试停下索要许可；缺少外部凭据、环境或需越界修改时暂停。';
       } else if (pending.length) {
         p.next = '请先同步变更涉及的文档。';
+      } else if (remaining.some(m => m.evidenceType === 'self_report')) {
+        p.next = '模型自述 self_report 不计为通过，请补充验证证据或由用户明确接受遗留。';
       } else if (remaining[0].outcomeSource === 'verify') {
         p.next = `${remaining[0].name} 未验证，按约定补验或说明遗留影响。`;
       } else {

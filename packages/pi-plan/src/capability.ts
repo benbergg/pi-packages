@@ -89,12 +89,19 @@ export function classifyGrant(p: Pick<Plan, "depth" | "workflow" | "charter" | "
   return { tier: "L2", label: "L2 标准研发" };
 }
 
+export const bashBoundaryWarning = '路径拦截仅覆盖文件工具，Bash 仍开放';
+
+export function openBashWithPaths(grant?: CapabilityGrant): boolean {
+  return Boolean(grant?.writeGlobs?.length || grant?.forbiddenPaths?.length) && grant?.allowBash !== false;
+}
+
 export function formatCapabilityGrant(grant?: CapabilityGrant): string {
   if (!grant) return "";
   const parts: string[] = [];
   if (grant.writeGlobs?.length) parts.push(`写入白名单：${grant.writeGlobs.join("、")}`);
   if (grant.forbiddenPaths?.length) parts.push(`禁止路径：${grant.forbiddenPaths.join("、")}`);
   if (grant.allowBash === false) parts.push("Bash：禁止");
+  if (openBashWithPaths(grant)) parts.push(`⚠️ ${bashBoundaryWarning}`);
   if (grant.externalPolicy) {
     const extLabel =
       grant.externalPolicy === "none"

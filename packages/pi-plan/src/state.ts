@@ -100,6 +100,13 @@ const executionBaselineSchema = Type.Object({
 });
 export type ExecutionBaseline = Static<typeof executionBaselineSchema>;
 
+export const evidenceSource = {
+  evidenceType: Type.Optional(Type.Enum(['tool_output', 'inspection', 'user_confirmed', 'self_report'] as const, {
+    description: '验证来源：工具输出、人工检查、用户确认或模型自述。自述只能记为待补证，不算通过。',
+  })),
+  toolRef: Type.Optional(Type.String({ pattern: '\\S', description: '关联工具调用、验证命令或观测摘要' })),
+};
+
 export const docImpact = Type.Union([
   Type.Object({ docPath: text, unchangedReason: text }, { additionalProperties: false }),
   Type.Object({ docPath: text, sections: Type.Array(text, { minItems: 1, uniqueItems: true }), milestones: Type.Optional(Type.Array(text, { minItems: 1 })) }, { additionalProperties: false }),
@@ -171,6 +178,7 @@ const schema = Type.Object({
     Type.Object({
       name: text,
       evidence: Type.Optional(text),
+      ...evidenceSource,
       observation: Type.Optional(text),
       outcome: Type.Optional(Type.Enum(["failed", "unverified"])),
       verifiedFingerprint: Type.Optional(Type.String()),
@@ -594,6 +602,15 @@ const nextLabels = {
   request_execution: '核对范围并申请本会话执行授权', propose: '提交实施计划', draft_plan: '编写实施计划', plan: '核对目标和待决事项',
 };
 
+const evidenceLabels = {
+  tool_output: '工具输出', inspection: '检查记录', user_confirmed: '用户确认', self_report: '模型自述 self_report，待补证或人工确认',
+};
+
+export function evidenceSourceLabel(m: Plan['milestones'][number]): string {
+  const source = [m.evidenceType && evidenceLabels[m.evidenceType], m.toolRef && `关联：${trimSummaryEvidence(m.toolRef)}`].filter(Boolean);
+  return source.length ? ` [${source.join('；')}]` : '';
+}
+
 export function summary(p: Plan, task = projectTaskReadModel(p)) {
   const parentInfo = p.parentId ? findPlan(p.parentId) : undefined;
   const parentLine = p.parentId
@@ -633,7 +650,7 @@ export function summary(p: Plan, task = projectTaskReadModel(p)) {
     delivery.hasMilestones && `已验证 ${delivery.verified.length}/${p.milestones.length}${delivery.gaps.length ? ` · 遗留或待验 ${delivery.gaps.length}` : ''}`,
     ...p.milestones.map(
       (m, i) =>
-        `${m.evidence ? "✓" : "○"} ${p.validation && p.milestones.length === 1 ? '验证结果' : `${i + 1}. ${m.name}`} — ${m.evidence ? "已证实：" + trimSummaryEvidence(m.evidence) : m.outcome === "failed" ? "失败" : "未验证"}${m.observation ? "（观察：" + trimSummaryEvidence(m.observation) + "）" : ""}`,
+        `${m.evidence ? "✓" : "○"} ${p.validation && p.milestones.length === 1 ? '验证结果' : `${i + 1}. ${m.name}`} — ${m.evidence ? "已证实：" + trimSummaryEvidence(m.evidence) : m.outcome === "failed" ? "失败" : "未验证"}${m.observation ? "（观察：" + trimSummaryEvidence(m.observation) + "）" : ""}${evidenceSourceLabel(m)}`,
     ),
     ...(p.acceptedGaps ?? []).map(name => `用户接受遗留：${name}${p.gapNotes?.[name] ? ` — ${p.gapNotes[name]}` : ''}`),
     ...(p.reviews?.length ? p.reviews.slice(-4).map((r) => `审核记录：${formatReviewEntry(r)}`) : []),

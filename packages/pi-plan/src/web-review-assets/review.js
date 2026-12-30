@@ -148,6 +148,11 @@
     metaBadge.style.display = "";
   }
 
+  if (data.stage === "plan" && data.allowStrict) {
+    document.getElementById("btn-strict").style.display = "";
+    document.getElementById("dock-hint").textContent = "路径拦截仅覆盖文件工具，Bash 仍开放";
+    document.getElementById("btn-approve").textContent = "按原范围执行";
+  }
   if (data.stage === "design") {
     document.getElementById("btn-approve").textContent = "确认方案并编写实施计划";
     if (data.allowDesignOnly) {
@@ -1263,6 +1268,7 @@
       const banner = document.getElementById("result-banner");
       banner.className = "result-banner " + verdict;
       banner.textContent =
+        verdict === "approved_strict" ? "已提交：禁用 Bash 并确认执行。" :
         verdict === "design_only" ? "设计已确认，未实施。" : verdict === "approved"
           ? data.hasCloseConflicts
             ? "请返回 Pi 处理归档冲突并确认最终动作，尚未结项。"
@@ -1279,6 +1285,7 @@
     }
   }
 
+  document.getElementById("btn-strict").addEventListener("click", () => submit("approved_strict"));
   document.getElementById("btn-design-only").addEventListener("click", () => submit("design_only"));
   document.getElementById("btn-approve").addEventListener("click", () => submit("approved"));
   document.getElementById("btn-approve-code").addEventListener("click", () => submit("approved_code_only"));

@@ -16,6 +16,17 @@ const sampleInput = {
   ],
 };
 
+test('网页严授权仅在计划允许收紧时回传 strict，不改原批准结果', async t => {
+  for (const allowStrict of [false, true]) {
+    const srv = await startWebReviewServer({ ...sampleInput, stage:'plan', allowStrict });
+    t.after(() => srv.close());
+    const res = await fetch(new URL('api/decision', srv.url), { method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({token:srv.token, verdict:'approved_strict'}) });
+    assert.equal(res.status, allowStrict ? 200 : 400);
+    if (allowStrict) assert.deepEqual(await srv.decision, {status:'approved', strict:true});
+  }
+});
+
 test('仅合资格的设计网页接受独立 design_only 决定', async t => {
   for (const [stage, allowDesignOnly, expected] of [['plan', true, 400], ['design', false, 400], ['design', true, 200]]) {
     const srv = await startWebReviewServer({ ...sampleInput, stage, allowDesignOnly });

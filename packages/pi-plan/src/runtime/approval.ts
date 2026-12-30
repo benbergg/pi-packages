@@ -4,8 +4,9 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveWikiDocPath } from "../config.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { designConfirmation, designDelivery, executionAuthorization, executionReadiness, formalPlanRequirement } from "../actions.ts";
+import type { Choices } from "../choice.ts";
 import { logEvent } from "../diagnostics.ts";
-import { formatCapabilityGrant, type CapabilityGrant } from "../governance.ts";
+import { formatCapabilityGrant, openBashWithPaths, type CapabilityGrant } from "../governance.ts";
 import { executionHandoff } from "../record.ts";
 import { captureWorkspaceDiffBaseline } from "../risk.ts";
 import { dir, projectTaskReadModel, recordReview, type Plan } from "../state.ts";
@@ -74,7 +75,8 @@ export interface TaskRuntime {
   display(ctx: ExtensionContext): void;
 }
 
-export function createApproval({ pi, session, get, update, display, prepareStage }: TaskRuntime & {
+export function createApproval({ pi, session, get, update, display, prepareStage, choices }: TaskRuntime & {
+  choices: Choices;
   prepareStage(ctx: ExtensionContext, message: string): boolean;
 }) {
   async function decide<T>(ctx: ExtensionContext, p: Plan, show: () => Promise<T>) {
@@ -82,6 +84,17 @@ export function createApproval({ pi, session, get, update, display, prepareStage
     const decision = await show();
     check();
     return decision;
+  }
+  async function chooseExecution(ctx: ExtensionContext, plan: Plan, candidate: Candidate, title: string, options: string[], approve: string) {
+    const strict = '禁用 Bash 并确认执行';
+    const canTighten = candidate.scope && openBashWithPaths(candidate.grantSpec) && options.includes(approve);
+    const rows = canTighten ? options.flatMap(label => label === approve ? [label, strict] : [label]) : options;
+    const result = await decide(ctx, plan, () => choices.choose(ctx, title, rows, 'permission'));
+    if (canTighten && result === strict) {
+      candidate.grantSpec = { ...candidate.grantSpec, allowBash: false };
+      return approve;
+    }
+    return result;
   }
   function replaceScope(ctx: ExtensionContext, p: Plan) {
     session.revokeExecution();
@@ -196,5 +209,5 @@ export function createApproval({ pi, session, get, update, display, prepareStage
       : "只在本次授权范围内执行并验证，到约定停止点即停。";
     if (!authorize(ctx, "command", message, candidate, reviewNote)) pi.sendUserMessage(message);
   }
-  return { decide, replaceScope, deferApproval, approveDesign, continueDesign, approvePlan, withdrawSimpleProposal, authorize, executeApproved, startExecution };
+  return { decide, chooseExecution, replaceScope, deferApproval, approveDesign, continueDesign, approvePlan, withdrawSimpleProposal, authorize, executeApproved, startExecution };
 }

@@ -67,6 +67,7 @@ interface AcceptanceRuntime extends TaskRuntime {
   choices: Choices;
   reviewDesign(ctx: ExtensionContext, p: Plan): Promise<void>;
   authorize: ReturnType<typeof createApproval>["authorize"];
+  chooseExecution: ReturnType<typeof createApproval>["chooseExecution"];
   focus(ctx: ExtensionContext, plan: Plan): void;
   finish(ctx: ExtensionContext, plan: Plan): void;
   shouldAutoReview(p: Plan, stage: "execution", cwd: string): boolean;
@@ -79,9 +80,7 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
 
   async function reconfirmExecution(ctx: ExtensionContext, plan: Plan, message: string) {
     const candidate = executionCandidate(plan);
-    const check = await decisionGuard(session, ctx, plan);
-    const choice = await choose(ctx, executionTitle(plan, ctx.cwd, candidate), ["确认并执行", "暂不执行"], "permission");
-    check();
+    const choice = await runtime.chooseExecution(ctx, plan, candidate, executionTitle(plan, ctx.cwd, candidate), ["确认并执行", "暂不执行"], "确认并执行");
     if (choice !== "确认并执行") return false;
     authorize(ctx, "dialog", message, candidate);
     return true;

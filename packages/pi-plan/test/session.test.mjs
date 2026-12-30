@@ -651,6 +651,77 @@ for (const mode of ["cancel", "error", "new-input", "switch"]) test(`阶段压�
 });
 
 const simple = { action:'propose', lightweight:true, scope:'只改本地按钮文案', validation:'打开设置并检查按钮' };
+for (const strict of [true, false]) test(`路径授权警示、收紧与实际 Bash 权限一致：strict=${strict}`, async t => {
+  const f = await fixture(t);
+  await f.prompt('/plan 本地按钮');
+  const grantSpec = strict ? {writeGlobs:['output.txt']} : {forbiddenPaths:['frozen/**'], allowBash:true};
+  f.answers.push(strict ? '禁用 Bash 并确认执行' : '确认并执行');
+  const rows = await f.prompt('实施', [['plan_record',{...simple,grantSpec}], write, ['bash',{command:'printf ok'}]]);
+  assert.deepEqual(rows.map(r => r.error), [false, false, strict], JSON.stringify(rows));
+  assert.match(f.panels.at(-1), /路径拦截仅覆盖文件工具，Bash 仍开放/);
+  assert.match(f.panels.at(-1), /禁用 Bash 并确认执行/);
+  assert.deepEqual(list()[0].grantSpec, {...grantSpec, allowBash:!strict});
+  await f.prompt('/plan show');
+  const summary = f.notes.at(-1);
+  assert.match(summary, /本次可执行范围：只改本地按钮文案/);
+  if (strict) {
+    assert.match(summary, /Bash：禁止/);
+    assert.doesNotMatch(summary, /Bash 仍开放/);
+  } else assert.match(summary, /路径拦截仅覆盖文件工具，Bash 仍开放/);
+});
+
+test('换范围取消不恢复旧权，F6 收紧只作用于展示过的候选授权', async t => {
+  const f = await fixture(t);
+  await f.prompt('/plan 按钮');
+  f.answers.push('确认并执行', '暂不执行');
+  const initial = { ...simple, grantSpec:{writeGlobs:['output.txt']} };
+  const rows = await f.prompt('执行', [['plan_record',initial], ['plan_record',{action:'request_execution',replaceScope:true,scope:'切换范围',grantSpec:{forbiddenPaths:['x']}}], write]);
+  assert.deepEqual(rows.map(r => r.error), [false,false,true], JSON.stringify(rows));
+  assert.equal(list()[0].scope, undefined);
+  const p = list()[0];
+  save({...p,scope:'仅测试',grantSpec:initial.grantSpec});
+  await f.prompt(`/plan resume ${p.id}`);
+  f.answers.push('禁用 Bash 并确认执行');
+  await f.pressF6();
+  assert.deepEqual(list()[0].grantSpec,{writeGlobs:['output.txt'],allowBash:false});
+  assert.equal((await f.prompt('验证', [['bash',{command:'printf ok'}]]))[0].error,true);
+});
+
+test('单条和批量 verify 区分证据来源，自述不能记为通过，复验清除旧来源', async t => {
+  const f = await fixture(t);
+  const rec = params => ['plan_record',params];
+  await f.prompt('/plan 验证结果');
+  f.answers.push('确认并执行');
+  const results = [
+    {index:2,evidence:'检查调用方',evidenceType:'inspection'},
+    {index:3,evidence:'用户已核对',evidenceType:'user_confirmed'},
+    {index:4,evidence:'已完成',evidenceType:'self_report',outcome:'passed'},
+  ];
+  const rows = await f.prompt('实施', [rec({action:'propose',lightweight:true,scope:'本地测试',milestones:['单测','调用方','核对','集成']}),
+    rec({action:'verify',index:1,evidence:'12 passed',evidenceType:'tool_output',toolRef:'npm test'}),rec({action:'verify',results})]);
+  assert.deepEqual(rows.map(r=>r.error),[false,false,false],JSON.stringify(rows));
+  const p = list()[0];
+  assert.equal(p.status,'executing');
+  assert.deepEqual(p.milestones.map(m=>m.evidenceType),['tool_output','inspection','user_confirmed','self_report']);
+  assert.equal(p.milestones[0].toolRef,'npm test');
+  assert.equal(p.milestones[3].outcome,'unverified');
+  assert.equal(p.milestones[3].evidence,undefined);
+  const [invalid, missing] = await f.prompt('验收', [rec({action:'verify',results,toolRef:'错误位置'}),rec({action:'accept'})]);
+  assert.equal(invalid.error,true);
+  assert.match(missing.text,/gapNotes/);
+  f.answers.push('回到执行模式补充验证');
+  await f.prompt('核对', [rec({action:'accept',gapNotes:{集成:'待联调'}})]);
+  const panel = f.panels.at(-1);
+  for (const line of ['3/4 已验证','工具输出','npm test','检查记录','用户确认','模型自述 self_report，待补证或人工确认','接受以上遗留']) assert.ok(panel.includes(line),panel);
+  assert.doesNotMatch(panel,/✓ 已完成/);
+  await f.prompt('复验',[rec({action:'verify',results:[{index:1,evidence:'重新运行'},{index:4,evidence:'联调通过',evidenceType:'tool_output',toolRef:'集成测试'}]})]);
+  const verified = list()[0];
+  assert.equal(verified.status,'acceptance_pending');
+  assert.equal(verified.milestones[0].evidenceType,undefined);
+  assert.equal(verified.milestones[0].toolRef,undefined);
+  assert.equal(verified.milestones[3].toolRef,'集成测试');
+});
+
 test('局部修复无正文一次授权，空白会话恢复显示有效决定、遗留与只读原因', async t => {
   const first = await fixture(t);
   await first.prompt('/plan fix 修正按钮文案');

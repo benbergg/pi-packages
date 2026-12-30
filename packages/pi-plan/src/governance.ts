@@ -2,7 +2,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import type { PocRedline, ReviewIssue, ReviewVerdict } from "../../pi-protocol/index.ts";
 import type { Plan } from "./state.ts";
 import { classifyGrant, type CapabilityGrant, type GovernanceTier } from "./capability.ts";
-export { capabilityGrantSchema, governanceMetricsSchema, formatCapabilityGrant,
+export { capabilityGrantSchema, governanceMetricsSchema, formatCapabilityGrant, openBashWithPaths,
   type CapabilityGrant, type GovernanceMetrics, type GovernanceTier } from "./capability.ts";
 
 export interface GovernancePolicy {

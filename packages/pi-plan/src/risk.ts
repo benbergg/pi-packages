@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { isSensitivePath } from "./capability.ts";
 export { isSensitivePath } from "./capability.ts";
 import {
+  evidenceSourceLabel,
   formatAdoptionMode,
   formatAdoptionVerdict,
   type ExecutionBaseline,
@@ -484,7 +485,7 @@ export function formatAcceptanceCard(p: Plan, scan?: WorkspaceDiffScan, currentF
           ? `✗ 失败${m.observation ? `（${trimLine(m.observation)}）` : ""}`
           : `○ 未验证${m.observation ? `（${trimLine(m.observation)}）` : ""}`;
       const prefix = p.validation && p.milestones.length === 1 ? '' : `${i + 1}. ${m.name} — `;
-      lines.push(`  ${prefix}${status}${staleTag}`);
+      lines.push(`  ${prefix}${status}${evidenceSourceLabel(m)}${staleTag}`);
       if (m.reuse) lines.push(`    沿用依据：${m.reuse.reason}`);
       if (!m.evidence && p.gapNotes?.[m.name]) lines.push(`    影响与后续：${p.gapNotes[m.name]}`);
     }

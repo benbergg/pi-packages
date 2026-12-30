@@ -27,7 +27,7 @@ import {
 } from "../src/runtime/advisory-store.ts";
 import {
   evaluateGovernanceBudget,
-  formatCapabilityGrant,
+  formatCapabilityGrant, openBashWithPaths,
   formatNormalizedVerdictBanner,
   formatUnstructuredReviewReminder,
   normalizeReviewVerdict,
@@ -146,9 +146,9 @@ export default function planExtension(pi: ExtensionAPI) {
   const { choose, confirmAction, askQuestion, askQuestions, selectTask } = choices;
   const session = new PlanSessionState();
   const runtime = { pi, session, get, update, display };
-  const { decide, deferApproval, replaceScope, approveDesign, continueDesign, approvePlan, withdrawSimpleProposal, authorize, executeApproved, startExecution } =
-    createApproval({ ...runtime, prepareStage });
-  const { accept, done } = createAcceptance({ ...runtime, choices, authorize, reviewDesign, focus, finish, shouldAutoReview, triggerAutoReview });
+  const { decide, chooseExecution, deferApproval, replaceScope, approveDesign, continueDesign, approvePlan, withdrawSimpleProposal, authorize, executeApproved, startExecution } =
+    createApproval({ ...runtime, prepareStage, choices });
+  const { accept, done } = createAcceptance({ ...runtime, choices, chooseExecution, authorize, reviewDesign, focus, finish, shouldAutoReview, triggerAutoReview });
   const writer = new WikiWriter();
   const settings = settingsPath();
   const readSettings = readPlanSettings;
@@ -707,12 +707,9 @@ export default function planExtension(pi: ExtensionAPI) {
           if (authorize(ctx, "input", e.text, { ...executionCandidate(p), collaboration: false })) return { action: "handled" };
         } else if (executionRequestWithNote(e) && (canStart(p) || canResumeReviewFix(p)) && ctx.hasUI && p.scope) {
           const candidate = executionCandidate(p);
-          const choice = await decide(ctx, p, () => choose(
-            ctx,
+          const choice = await chooseExecution(ctx, p, candidate,
             `${executionTitle(p, ctx.cwd, candidate)}\n附带说明：${e.text.trim()}`,
-            ["确认并附带说明执行", "仅作为消息，暂不授权"],
-            "permission",
-          ));
+            ["确认并附带说明执行", "仅作为消息，暂不授权"], "确认并附带说明执行");
           if (session.current !== p || !ctx.isIdle()) return;
           if (choice === "确认并附带说明执行" && authorize(ctx, "input", e.text, candidate))
             return { action: "handled" };
@@ -982,8 +979,9 @@ export default function planExtension(pi: ExtensionAPI) {
   });
   async function openWebReviewForStage(ctx: ExtensionContext, p: Plan, stage: ReviewStage, scope?: string, candidate = executionCandidate(p)) {
     const { docPath, markdown } = await readDocForReview(ctx, p, stage);
-    return runWebReview(ctx, {
+    const result = await runWebReview(ctx, {
       stage,
+      allowStrict: stage === 'plan' && Boolean(candidate.scope) && openBashWithPaths(candidate.grantSpec),
       round: nextReviewRound(p, stage),
       allowDesignOnly: stage === 'design' && designDelivery(projectTaskReadModel(p)).allowed,
       title: label(p),
@@ -996,6 +994,8 @@ export default function planExtension(pi: ExtensionAPI) {
       history: p.reviews,
       collaborationNotice: stage === "plan" && candidate.collaboration ? teamNotice : undefined,
     });
+    if (result.status === 'approved' && result.strict) candidate.grantSpec = { ...candidate.grantSpec, allowBash: false };
+    return result;
   }
   async function promptDesignApproval(ctx: ExtensionToolContext, p: Plan, scope: string) {
     if (!ctx.hasUI) return output('技术方案已保存，等待人工确认。保持只读，不继续编写计划。');
@@ -1260,7 +1260,7 @@ export default function planExtension(pi: ExtensionAPI) {
           return output(`${title}\n尚未授权。请展示上述范围，邀请用户回复“按计划执行”。`);
         }
         const options = ['确认并执行', '调整方案', '暂不执行'];
-        const choice = await decide(ctx, p, () => choose(ctx, title, options, 'permission'));
+        const choice = await chooseExecution(ctx, p, candidate, title, options, '确认并执行');
         logEvent(ctx, p, 'interaction', 'execution', choice ? `option_${options.indexOf(choice) + 1}` : 'cancel');
         if (session.current !== p) throw new Error('规划已变化，请重新核对执行范围');
         if (choice === '确认并执行') return executeApproved(ctx, candidate);
@@ -1449,7 +1449,7 @@ export default function planExtension(pi: ExtensionAPI) {
         "提出修改意见",
         "稍后评审",
       ];
-      const choice = await decide(ctx, p, () => choose(ctx, title, options, "permission"));
+      const choice = await chooseExecution(ctx, p, candidate, title, options, '确认计划并执行');
       logEvent(
         ctx,
         p,
@@ -1925,7 +1925,7 @@ export default function planExtension(pi: ExtensionAPI) {
         const options = p.documents.plan ? ["独立评审计划", ...(deepLabel ? [deepLabel] : []), "提出修改意见", "稍后评审"] : ['提出修改意见', '暂不执行'];
         if (candidate.scope) options.unshift("确认计划并执行");
         if (p.documents.plan) options.unshift("在网页中查看并审核");
-        const choice = await decide(ctx, p, () => choose(ctx, title, options, "permission"));
+        const choice = await chooseExecution(ctx, p, candidate, title, options, '确认计划并执行');
         if (session.current !== p || !ctx.isIdle()) return;
         if (choice === "在网页中查看并审核") await handleCommandWebReview(ctx, p, "plan", candidate);
         else if (choice === "确认计划并执行" && p.scope) startExecution(ctx, candidate);
@@ -1953,7 +1953,7 @@ export default function planExtension(pi: ExtensionAPI) {
         if (!requirement.allowed) return ctx.ui.notify(requirement.reason, 'warning');
         const candidate = executionCandidate(p);
         if (candidate.scope) {
-          const choice = await decide(ctx, p, () => choose(ctx, executionTitle(p, ctx.cwd, candidate), ["开始执行", "暂不执行"], "permission"));
+          const choice = await chooseExecution(ctx, p, candidate, executionTitle(p, ctx.cwd, candidate), ["开始执行", "暂不执行"], "开始执行");
           if (choice !== "开始执行" || session.current !== p || !ctx.isIdle()) return;
         }
         startExecution(ctx, candidate);
