@@ -18,7 +18,7 @@ import { instructions } from "../src/policy.ts";
 import {
   buildAdvisorBrief,
   buildAdvisoryDispatchPrompt,
-  buildDynamicCompositionPrompt,
+  advisoryRequestPrompt,
   buildSingleSessionAdvisoryPrompt,
   loadProjectAdvisors,
   normalizeAdvisors,
@@ -87,31 +87,29 @@ test("advisory brief and dispatch prompts enforce evidence-first, read-only, and
   const advisor = sample[0];
   const brief = buildAdvisorBrief(p, advisor, "评估核心链路与体验短板");
   assert.match(brief, /纯只读顾问/);
-  assert.match(brief, /无证据不提案/);
-  assert.match(brief, /反证和未知/);
+  assert.match(brief, /不写文件、不运行 Shell、不派工/);
+  assert.match(brief, /未核实项/);
   assert.doesNotMatch(brief, /最多提出|Top 3/);
   assert.match(brief, /评估核心链路与体验短板/);
 
   const dispatch = buildAdvisoryDispatchPrompt(p, [{ ...advisor, model: "gpt-6.2-sol", thinking: "medium", inputs: ["src/core.ts"] }, sample[1]], "全局体检");
   assert.match(dispatch, /task: "从 src\/core.ts 切入/);
-  assert.match(dispatch, /不要求重读 AGENTS.md/);
   assert.doesNotMatch(brief, /无则写无/);
   assert.match(dispatch, /并发派发全部专家/);
   assert.match(dispatch, /不要传 base/);
   assert.match(dispatch, /autoClose: true/);
   assert.match(dispatch, /model: "gpt-6\.2-sol"/);
   assert.match(dispatch, /plan_document\(kind: "research"/);
-  assert.match(dispatch, /plan_record\(action: "set_goal"/);
+  assert.match(dispatch, /plan_record\(request:\{action: "set_goal"/);
 
   assert.match(dispatch, /finish_advisory/);
   assert.doesNotMatch(dispatch, /Top 3/);
   const single = buildSingleSessionAdvisoryPrompt(p, [{ ...advisor, inputs: ["src/"], exclude: ["界面"], deliverable: "redteam" }], "全局体检");
   assert.match(single, /src\//);
   assert.match(single, /界面/);
-  assert.match(single, /止损线/);
+  assert.match(single, /不算独立验证/);
   assert.doesNotMatch(single, /finish_advisory/);
   assert.match(single, /单会话|当前只读会话/);
-  assert.match(single, /set_goal/);
 
   const policyText = instructions(p, false);
   assert.match(policyText, /request_advisory/);
@@ -244,7 +242,7 @@ test("request_advisory falls back to single-session advisory without pi-warp", a
 
   assert.equal(f.toolResults[0].isError, false);
   assert.match(f.toolResults[0].result.content[0].text, /未加载 pi-warp/);
-  assert.match(f.toolResults[0].result.content[0].text, /简单事实自行查证/);
+  assert.match(f.toolResults[0].result.content[0].text, /不能视为独立验证/);
   assert.doesNotMatch(f.toolResults[0].result.content[0].text, /架构与稳定性专家/);
 });
 
@@ -501,13 +499,13 @@ test("dynamic commands bypass broken configuration; project choices are explicit
     await f.session.waitForIdle();
   }
   await command("/plan consult 主题 --project");
-  assert.match(JSON.stringify(f.session.messages), /动态研判：主题 --project/);
+  assert.match(JSON.stringify(f.session.messages), /只读研究：主题 --project/);
   assert.equal(f.panels.length, before);
   await command("/plan scout --project");
   assert.match(f.notes.at(-1), /去掉 --project/);
   writeFileSync(file, JSON.stringify({ advisors: sample, researchers: [sample[1]] }));
   await command("/plan consult");
-  assert.match(JSON.stringify(f.session.messages), /动态研判：核对任务结果/);
+  assert.match(JSON.stringify(f.session.messages), /只读研究：核对任务结果/);
   assert.equal(f.panels.length, before);
   f.answers.push("指定 1 位项目专家", "• Agent DX 顾问 (agent-dx) — MCP 工具易用性与错误自愈 · Warp 环境默认 · thinking：使用默认，不显式覆盖");
   await command("/plan consult --project");
@@ -610,17 +608,9 @@ test("loadProjectAdvisors supports research mode, researchers config, and dynami
   assert.match(dispatch, /前沿技术只读调研团/);
   assert.match(dispatch, /agent_send/);
 
-  const dynamic = buildDynamicCompositionPrompt(p, "Agent Memory 选型", "research", ["mcp__vortex"]);
-  assert.match(dynamic, /动态研判/);
-  assert.match(dynamic, /单个问题可委托一人/);
-  assert.doesNotMatch(dynamic, /3–5|至少一位/);
-  assert.match(dynamic, /mcp__vortex/);
-  assert.match(dynamic, /mode: "research"/);
-  assert.doesNotMatch(dynamic, /读取已有文档/);
-
-  const withDoc = { ...p, documents: { research: "/tmp/research.md" } };
-  const dynamicWithDoc = buildDynamicCompositionPrompt(withDoc, "Agent Memory 立项", "advisory");
-  assert.match(dynamicWithDoc, /读取已有文档：\/tmp\/research\.md/);
+  const prompt = advisoryRequestPrompt("Agent Memory 选型", "research", true);
+  assert.match(prompt, /request_advisory.*research.*advisors/);
+  assert.doesNotMatch(prompt, /建议软预算|动态研判|默认阵容/);
 });
 
 test("request_advisory research mode gates external tools, agent_send, warp-policy allowedTools, charter set_goal", async (t) => {
@@ -727,7 +717,7 @@ test("/plan scout command supports dynamic research team composition", async (t)
   await f.session.waitForIdle();
 
   assert.equal(f.panels.length, before);
-  assert.match(JSON.stringify(f.session.messages), /动态研判：调研最新上下文压缩方案/);
+  assert.match(JSON.stringify(f.session.messages), /只读研究：调研最新上下文压缩方案/);
 });
 
 test("accept persists frontier verdict and verdictNote on charter and displays in acceptance panel", async (t) => {
@@ -799,7 +789,7 @@ test("set_goal clears stale checkpoint questions so design save and request_desi
 
   assert.equal(f.toolResults[1].isError, false, JSON.stringify(f.toolResults[1]));
   assert.equal(f.toolResults[2].isError, false, JSON.stringify(f.toolResults[2]));
-  assert.match(f.toolResults[2].result.content[0].text, /plan_record\(action: "request_design"/);
+  assert.match(f.toolResults[2].result.content[0].text, /plan_record\(request:\{action: "request_design"/);
   assert.equal(f.toolResults[3].isError, false, JSON.stringify(f.toolResults[3]));
   assert.equal(load(p.id).questions.length, 0);
   assert.equal(load(p.id).status, "design_pending");
@@ -881,19 +871,18 @@ test("buildAdvisorBrief supports deliverable types, exclude, peer roster, and ch
   ]);
 
   const coordsBrief = buildAdvisorBrief(p, roster[1], "坐标与偏移审计", "research", ["mcp__vortex"], roster);
-  assert.match(coordsBrief, /强制输出格式（契约与偏差审计）/);
+  assert.match(coordsBrief, /交付类型：contract-audit/);
   assert.match(coordsBrief, /明确不负责（避免重复）：SoM 论文对比/);
   assert.match(coordsBrief, /同组其他成员分工（避免重复展开）/);
   assert.match(coordsBrief, /视觉定位调研/);
   assert.match(coordsBrief, /## 核验清单（供主控收敛，不可省略）/);
 
   const verifyBrief = buildAdvisorBrief(p, roster[2], "校验与反例", "research", undefined, roster);
-  assert.match(verifyBrief, /强制输出格式（校验、评测与成本模型）/);
+  assert.match(verifyBrief, /交付类型：verification-eval/);
 
   const dispatch = buildAdvisoryDispatchPrompt(p, roster, "混合定位调研", "research", ["mcp__vortex"]);
   assert.match(dispatch, /权威上下文自动注入/);
   assert.match(dispatch, /软屏障汇合/);
-  assert.match(dispatch, /无需抄写长任务包/);
 
   const reportText = [
     "结论：需要核查 verify.ts 真值陷阱。",
@@ -962,7 +951,7 @@ test("advisory barrier blocks premature research/set_goal & external tools, audi
   assert.equal(policyState.ready, true);
   assert.equal(policyState.barrier, true);
   assert.ok(policyState.memberBriefs?.marks?.includes("富文本视觉校验"));
-  assert.ok(policyState.memberBriefs?.verify?.includes("强制输出格式（校验、评测与成本模型）"));
+  assert.ok(policyState.memberBriefs?.verify?.includes("交付类型：verification-eval"));
 
   // Simulate both members dispatched
   f.eventBus.emit("pi-warp:dispatched", { name: "marks", taskId: "t1", mode: "shared" });
@@ -1045,7 +1034,7 @@ test("advisory barrier blocks premature research/set_goal & external tools, audi
   assert.deepEqual(closedNames?.sort(), ["marks", "verify"]);
 });
 
-test("buildAdvisorBrief includes budget discipline, ledger extracts H3 & fallback risks, and /plan scout auto-creates plan when unfocused", async (t) => {
+test("buildAdvisorBrief omits research quotas, ledger extracts H3 & fallback risks, and /plan scout auto-creates plan when unfocused", async (t) => {
   const brief = buildAdvisorBrief(
     {
       id: "00000000-0000-0000-0000-000000000099",
@@ -1065,7 +1054,7 @@ test("buildAdvisorBrief includes budget discipline, ledger extracts H3 & fallbac
     "浏览器自动化",
     "research",
   );
-  assert.match(brief, /工具调用 ≤ 25 次/);
+  assert.doesNotMatch(brief, /建议软预算|工具调用 ≤/);
 
   const h3Ledger = extractReportLedger(
     "agent-interface",

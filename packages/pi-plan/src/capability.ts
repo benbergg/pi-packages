@@ -1,5 +1,8 @@
 import { Type, type Static } from "typebox";
-import type { Plan } from "./state.ts";
+
+export const depthLabels = { auto: '自动', light: '轻量', standard: '标准', deep: '深度' } as const;
+export const workflows = ["standard", "bugfix"] as const;
+export const adoptionModes = ["poc", "incremental", "full", "watch"] as const;
 
 export type GovernanceTier = "L1" | "L2" | "L3";
 
@@ -68,7 +71,12 @@ function touchesSensitiveGrantPath(grant?: CapabilityGrant): boolean {
   });
 }
 
-export function classifyGrant(p: Pick<Plan, "depth" | "workflow" | "charter" | "grantSpec">): {
+export function classifyGrant(p: {
+  depth: keyof typeof depthLabels;
+  workflow?: (typeof workflows)[number];
+  charter?: { mode?: (typeof adoptionModes)[number] };
+  grantSpec?: CapabilityGrant;
+}): {
   tier: GovernanceTier;
   label: string;
 } {

@@ -12,6 +12,31 @@ import {
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { instructions, readOnly } from "../src/policy.ts";
 import { create, localDocument, save } from "../src/state.ts";
+import { prepareRecord, recordSchema } from "../src/record.ts";
+import { Value } from "typebox/value";
+
+test("plan_record 按动作隔离字段，兼容旧会话但不接受混合权限与证据", () => {
+  const valid = [
+    { action: "checkpoint", decisionsAppend: ["保留原入口"] },
+    { action: "verify", index: 1, evidence: "通过", toolRef: "test" },
+    { action: "set_goal", goal: "核实", adoptionMode: "poc", killCriteria: ["超预算"] },
+    { action: "split", chunks: [{ title: "前端", goal: "调整按钮" }], chunkIndex: 1 },
+  ];
+  for (const request of valid) {
+    assert.ok(Value.Check(recordSchema, { request }));
+    assert.deepEqual(prepareRecord(request), { request });
+  }
+  for (const request of [
+    { action: "ask" }, { action: "checkpoint", grantSpec: { allowBash: true } },
+    { action: "accept", replaceScope: true },
+    { action: "verify", index: 1, evidence: "通过", results: [{ index: 2, evidence: "通过" }] },
+    { action: "split", goal: "改动", chunkIndex: 1 }, { action: "replan", target: "design", patchMilestone: "修正" },
+    { action: "propose", lightweight: true, scope: "本地", validation: "实测", milestones: ["A"] },
+  ]) {
+    assert.equal(Value.Check(recordSchema, { request }), false);
+    assert.throws(() => prepareRecord(request), /参数与动作不匹配/);
+  }
+});
 
 function fakeModel() {
   return {

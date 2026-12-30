@@ -2,7 +2,17 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { root } from "./state.ts";
-import type { DeepReviewModelConfig, ReviewThinkingLevel } from "./review.ts";
+
+export const ADVISOR_DELIVERABLES = ["candidates", "contract-audit", "verification-eval", "redteam"] as const;
+export const MAX_ADVISORS = 5;
+export const REVIEW_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ReviewThinkingLevel = (typeof REVIEW_THINKING_LEVELS)[number];
+
+export interface DeepReviewModelConfig {
+  model?: string;
+  provider?: string;
+  thinking?: ReviewThinkingLevel;
+}
 
 export interface PlanSettings {
   wiki?: boolean;

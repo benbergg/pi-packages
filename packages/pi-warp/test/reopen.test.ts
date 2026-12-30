@@ -23,7 +23,7 @@ function setup(t: TestContext) {
     registerTool() {},
     registerMessageRenderer() {},
     registerCommand(name, spec) {
-      if (name === 'warp-team') return;
+      if (name === 'warp-team' || name === 'warp-ctl') return;
       assert.equal(name, 'warp-tab');
       command = spec;
     },

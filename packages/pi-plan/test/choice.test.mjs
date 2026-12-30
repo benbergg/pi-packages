@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createChoices } from "../src/choice.ts";
-import { record } from "../src/record.ts";
+import { record, prepareRecord } from "../src/record.ts";
 import { create } from "../src/state.ts";
 import { coordinates, describeClose, previewClose, resolveClose } from "../src/wiki.ts";
 
@@ -45,7 +45,7 @@ test("同名修订不沿用通过证据，单条缺 index 单独提示", async (
   await record(p,{action:"propose",scope:"本地验证",milestones:["检查"],affected:["检查"]},{},false,()=>{});
   assert.equal(p.milestones[0].evidence,undefined);
   assert.equal(p.milestones[0].observation,"旧观察");
-  await assert.rejects(record(p,{action:"verify",evidence:"观察"},{},false,()=>{}),/缺少 index/);
+  assert.throws(() => prepareRecord({action:"verify",evidence:"观察"}), /参数与动作不匹配/);
 });
 
 function choices(ask) {

@@ -34,7 +34,7 @@ pi -e /Users/lg/workspace/pi-packages/packages/pi-plan
 | `/plan split [子块目标]` | 将大任务拆分为多个独立子规划（或直接派生单块），自动在新会话启动子规划并继承父规划决策与参考文档；在子规划中可切回父规划 |
 | `/plan formal` | 要求正式计划（L3），在编写实施计划前启用。待确认的无正文简案会撤回，不授权执行 |
 | `/plan scout [--project] [主题]` | 核实前沿一手来源和项目适配。仅 `--project` 使用项目 `researchers` |
-| `/plan consult [--project] [范围]` | 按问题动态研判。仅 `--project` 使用项目 `advisors`，可单选 |
+| `/plan consult [--project] [范围]` | 申请只读会诊。仅 `--project` 使用项目 `advisors`，可单选 |
 | `/plan review` | 待审核阶段可发起网页人工审核（浏览器阅读并提交通过/不通过），也可独立文档评审或深度源码评审（加载 `pi-warp` 时启用只读成员） |
 | `/plan approve` | 技术方案待确认：也可直接回复“确认方案”，继续编写实施计划；实施计划待确认：审核通过后直接进入执行 |
 | `/plan execute` | 按当前提案授权执行；有未决问题、缺少提案或范围时不会启动 |
@@ -45,6 +45,8 @@ pi -e /Users/lg/workspace/pi-packages/packages/pi-plan
 | `/plan cancel`、`/plan archive` | 取消并本地归档、浏览归档记录。取消不删除或关闭关联的 Wiki 任务 |
 | `/plan wiki`、`/plan settings` | 接续已有 Wiki 任务、配置默认存储方式、深度评审模型（如 `gpt-6.2-sol`） |
 
+`plan_record` 在 `request` 中提交单个动作和对应字段，例如 `{"request":{"action":"verify","index":1,"evidence":"回归通过"}}`。旧会话的平铺调用仍按同一契约校验。
+
 普通澄清使用 `ask_user_question`，不会写入决定或授予权限；需要跨轮保留的结论通过 `checkpoint` 记录。聚焦任务后禁止通过 `kind: "permission"` 代替设计、执行或验收审批。
 
 在 `/plan` 目标中明确给出 `workspace/active/<任务ID>` 时，唯一匹配的活跃任务直接接续，匹配多个任务时再选择。修订当前计划指定章节不再确认，替换整篇文档仍需确认。接续任务已有开发计划时，新增测试计划可选单独成文或写入原文件的同名章节。独立计划仍是 `plan`，后续读取、评审与修订指向新文件；`verify` 用于验证结果。
@@ -53,7 +55,7 @@ pi -e /Users/lg/workspace/pi-packages/packages/pi-plan
 
 **动态研究**：主控先查事实，需要独立取证时才申请单人或多人研究。旧调用 `request_advisory` 省略 `advisors` 现在只返回指引；要派工请显式传 `scope` 和 1–5 位成员，或通过命令首参数 `--project` 使用 `.pi-plan/advisors.json`。项目名单无效时不会回退预设。
 
-批准后由 `pi-warp` 共享只读派工，禁止写入、Shell 和工作树，额外只读工具用 `tools` 声明。无 Warp 或无界面时由当前会话研究。成员回报后，`agent_send` 只向存活成员澄清原任务。用 `plan_record(action:"finish_advisory")` 撤权并保留原目标；换阵容重新确认。仅用户拍板新目标后才用 `set_goal` 锁定并撤权。
+批准后由 `pi-warp` 共享只读派工，禁止写入、Shell 和工作树，额外只读工具用 `tools` 声明。无 Warp 或无界面时由当前会话研究。成员回报后，`agent_send` 只向存活成员澄清原任务。用 `plan_record(request:{action:"finish_advisory"})` 撤权并保留原目标；换阵容重新确认。仅用户拍板新目标后才用 `set_goal` 锁定并撤权。
 
 **网页人工审核闭环**：技术方案待确认与实施计划待确认的审核面板（含 `F6` 和 `/plan review`）均提供「在网页中查看并审核」。选择后会在本机启动一次性临时网页审核服务（`127.0.0.1` 随机端口 + 随机令牌）并在浏览器打开：页面渲染完整 Markdown 正文、目录、历史审核记录、范围与里程碑，支持点击任意章节标题快速插入批注，底部直接提交「审核通过」或「审核不通过（必填原因）」，结论自动回传至 Pi 并关闭临时服务。审核不通过会持久化轮次与原因到 `plan.json`，并将状态强制退回修订阶段（技术方案退回`规划中`、实施计划退回`实施计划编写中`并清空执行范围），必须修改文档并重新提交审核通过后才能进入下一阶段。正式评审面板也继续支持终端内直接确认、提出修改意见、独立评审或稍后评审。调研阶段确需只读调用外部工具（如 MCP）时，可通过 `plan_record request_research` 申请会话级临时只读放行，确认技术方案后自动收回。
 

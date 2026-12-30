@@ -118,6 +118,14 @@ export async function planningFiles(ctx: ExtensionToolContext, p: Plan) {
     .map(([key, file]) => ({kind: key.split('_')[0], path: `workspace/active/${task.taskId}/${file}`, primary: !key.includes('_')}));
 }
 
+export async function checkDocumentCoverage(ctx: ExtensionToolContext, p: Plan) {
+  const change = p.changes?.at(-1);
+  if (!change || change.proposed || change.target === 'patch' || (!p.hasExecuted && !p.milestones.some(m => m.evidence || m.outcome))) return;
+  const files = await planningFiles(ctx, p);
+  const missing = files.filter(f => !change.documents.some(d => d.docPath === f.path));
+  if (missing.length) throw new Error('正式重议请先用 checkpoint(docImpact) 补登记章节或 unchangedReason：' + missing.map(f => f.path).join('、'));
+}
+
 export async function checkWiki(ctx: ExtensionToolContext) {
   const plans = list().filter(p => p.taskId && p.cwd === ctx.cwd);
   if (!plans.length) return "当前目录没有关联 Wiki 的活跃规划";

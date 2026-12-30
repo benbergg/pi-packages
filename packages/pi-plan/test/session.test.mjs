@@ -707,7 +707,8 @@ test('局部修复无正文一次授权，空白会话恢复显示有效决定�
   await first.prompt('/plan 修正按钮文案');
   first.answers.push('确认并执行');
   const result = await first.prompt('实施', [
-    ['plan_record', { action: 'checkpoint', decisions: ['保留按钮布局'] }], ['plan_record', simple], write,
+    ['plan_record', { request: { action: 'checkpoint', decisions: ['保留按钮布局'] } }],
+    ['plan_record', { request: simple }], write,
   ]);
   assert.deepEqual(result.map(r => r.error), [false, false, false], JSON.stringify(result));
   const p = list()[0];

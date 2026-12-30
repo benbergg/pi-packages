@@ -161,13 +161,13 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
     "只在新决定、待决项或实际阻塞尚未落盘时用 checkpoint；不要为更新 next 单独调用 checkpoint。独立只读查询并行批量发起。规划正文只用 plan_document，首次保存传 taskName（提炼 20 字以内业务短名，如“工单批量更新与状态回写”，不复制目标前缀、路径或 Markdown），不直接写 Wiki 或仓库。恢复后按需读取缺失文档章节，不重复调研。" +
     (p.parentId
       ? "当前为子规划：优先复用父规划参考文档与已继承的共享决策，只围绕本块目标展开设计与实施，不修改父规划正文。"
-      : "若当前任务体量过大、包含多个可独立设计与验收的大块，可用 plan_record(action:\"split\", chunks:[{title, goal}, ...]) 将其拆分为子规划，并在新会话中逐块独立推进。");
+      : "若当前任务体量过大、包含多个可独立设计与验收的大块，可用 plan_record(request:{action:\"split\", chunks:[{title, goal}, ...]}) 将其拆分为子规划，并在新会话中逐块独立推进。");
 
   if (p.status === "acceptance_pending") {
     return [
       ...header,
       p.codeAccepted ? "代码已通过验收，暂未归档。仅按已有授权完成约定收尾，不主动重复验收；用户要求结项时再调用 plan_record accept。" :
-      "作为交付负责人，对照原验收条件、立项成功指标/止损线（如有）和每项证据，区分实际通过、部分验证与未验证。缺证据不宣称完成，不代用户验收。先处理已触发的评审及其意见，再核对证据差异：相关项补验，无关项用 verify(reuse) 逐项说明依据。证据齐全且无待处理项时用 plan_record accept 发起验收（仅在选择归档后处理目标冲突，并由用户确认最终动作；前沿/预研任务一并传入 verdict=adopt|iterate|defer|drop 与 verdictNote 沉淀最终采纳结论），不要要求用户输入 /plan done；验收前 Code Review（/plan review）发现问题时，若当前仍保留执行授权，直接按原执行范围补修并复验，无需重写实施计划；若当前已无执行授权，直接调用 plan_record(action: \"request_execution\", scope: ...) 请用户核对范围并恢复执行模式（或在 accept 弹窗中选择回到执行模式补充验证）。",
+      "作为交付负责人，对照原验收条件、立项成功指标/止损线（如有）和每项证据，区分实际通过、部分验证与未验证。缺证据不宣称完成，不代用户验收。先处理已触发的评审及其意见，再核对证据差异：相关项补验，无关项用 verify(reuse) 逐项说明依据。证据齐全且无待处理项时用 plan_record accept 发起验收（仅在选择归档后处理目标冲突，并由用户确认最终动作；前沿/预研任务一并传入 verdict=adopt|iterate|defer|drop 与 verdictNote 沉淀最终采纳结论），不要要求用户输入 /plan done；验收前 Code Review（/plan review）发现问题时，若当前仍保留执行授权，直接按原执行范围补修并复验，无需重写实施计划；若当前已无执行授权，直接调用 plan_record(request:{action: \"request_execution\", scope: ...}) 请用户核对范围并恢复执行模式（或在 accept 弹窗中选择回到执行模式补充验证）。",
       commonPersistence,
       delivery,
     ].join("\n");
@@ -187,7 +187,7 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
   if (p.status === "executing") {
     return [
       ...header,
-      "当前实施计划已批准但本会话尚未恢复执行授权（只读暂停态）。不要重写实施计划或重新 propose；如需继续实施或按 Code Review 结论补修并复验，直接调用 plan_record(action: \"request_execution\", scope: ...) 请用户核对范围并恢复执行模式（也可提示用户按 F6 或 /plan execute）。若遇不改架构与契约的局部需求微调，用 replan(target: \"patch\", patchMilestone: ...) 记录变更并按需局部同步 design 后，直接调用 request_execution 确认执行；仅当确实需要变更架构/契约或大改步骤时才用 replan(target: \"design\" | \"plan\")。",
+      "当前实施计划已批准但本会话尚未恢复执行授权（只读暂停态）。不要重写实施计划或重新 propose；如需继续实施或按 Code Review 结论补修并复验，直接调用 plan_record(request:{action: \"request_execution\", scope: ...}) 请用户核对范围并恢复执行模式（也可提示用户按 F6 或 /plan execute）。若遇不改架构与契约的局部需求微调，用 replan(target: \"patch\", patchMilestone: ...) 记录变更并按需局部同步 design 后，直接调用 request_execution 确认执行；仅当确实需要变更架构/契约或大改步骤时才用 replan(target: \"design\" | \"plan\")。",
       commonPersistence,
       delivery,
     ].join("\n");
@@ -205,7 +205,7 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
     return [
       ...header,
       '先查事实，按目标、影响和验证方法选最少动作。仅调研时给结论；独立取证有增量才用 request_advisory 申请成员，finish_advisory 保留目标，用户拍板新目标才用 set_goal。',
-      '单一局部结果直接 plan_record(action:"propose",lightweight:true,scope:改动范围与影响,validation:验证方法)；多个明确检查点用 milestones 清单替代 validation。无需正文，确认后才能实施。',
+      '单一局部结果直接 plan_record(request:{action:"propose",lightweight:true,scope:改动范围与影响,validation:验证方法})；多个明确检查点用 milestones 清单替代 validation。无需正文，确认后才能实施。',
       p.depth === 'auto' ? '路径明确但需交接步骤：用 plan_document(kind:"plan",standalone:true,taskName,content) 写独立计划，再 propose。' : '如需提高保障，可用 /plan formal 要求正式计划。',
       '关键设计分歧、权限语义或契约变化先问清取舍再写 design 并 request_design；确认后才写 plan。L3 不走无正文简案。新事实改变判断时重新选择。',
       p.parentId ? '按本块独立判断，遵循父规划已确认的共享契约。' : '多个可独立交付的大目标先 split，写清依赖与验收边界。父项核对子项结果后用 accept，集成验证另计。',

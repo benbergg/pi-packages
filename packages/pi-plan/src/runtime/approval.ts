@@ -75,6 +75,8 @@ export interface TaskRuntime {
   display(ctx: ExtensionContext): void;
 }
 
+export type ApprovalRuntime = ReturnType<typeof createApproval>;
+
 export function createApproval({ pi, session, get, update, display, choices }: TaskRuntime & {
   choices: Choices;
 }) {

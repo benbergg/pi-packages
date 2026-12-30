@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-codi
 import { needsDesign, summary, type Plan } from "./state.ts";
 import { wiki } from "./wiki.ts";
 import { designReview, planReview } from "./policy.ts";
+import type { DeepReviewModelConfig } from "./config.ts";
 
 // This is a separate, tool-free review of the supplied materials, not a second investigation.
 export async function review(pi: ExtensionAPI, ctx: ExtensionToolContext, p: Plan) {
@@ -50,15 +51,6 @@ export async function review(pi: ExtensionAPI, ctx: ExtensionToolContext, p: Pla
   if (!result || response.stopReason !== "stop")
     throw new Error(response.errorMessage || `评审没有完成：${response.stopReason}`);
   return result;
-}
-
-export const REVIEW_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export type ReviewThinkingLevel = (typeof REVIEW_THINKING_LEVELS)[number];
-
-export interface DeepReviewModelConfig {
-  model?: string;
-  provider?: string;
-  thinking?: ReviewThinkingLevel;
 }
 
 export function parseReviewModelSpec(raw: string): { model: string; provider?: string } {

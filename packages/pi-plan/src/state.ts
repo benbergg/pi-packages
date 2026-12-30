@@ -18,7 +18,7 @@ import {
   capabilityGrantSchema,
   formatCapabilityGrant,
   governanceMetricsSchema,
-  classifyGrant,
+  classifyGrant, depthLabels, workflows, adoptionModes,
 } from "./capability.ts";
 
 export const kinds = [
@@ -30,7 +30,7 @@ export const kinds = [
 ] as const;
 export type Kind = (typeof kinds)[number];
 // 中文标签同时是历史 plan.json 和 PlanSnapshot 的外部格式。
-export const depthLabels = { auto: '自动', light: '轻量', standard: '标准', deep: '深度' } as const;
+export { depthLabels, workflows, adoptionModes };
 export const statusLabels = {
   planning: '规划中', design_pending: '技术方案待确认', plan_drafting: '实施计划编写中',
   plan_ready: '实施计划待提交', approval_pending: '待确认', ready: '待执行',
@@ -38,9 +38,7 @@ export const statusLabels = {
 } as const;
 export const depths = Object.keys(depthLabels) as (keyof typeof depthLabels)[];
 const statuses = Object.keys(statusLabels) as (keyof typeof statusLabels)[];
-export const workflows = ["standard", "bugfix"] as const;
 export const text = Type.String({ pattern: "\\S" });
-export const adoptionModes = ["poc", "incremental", "full", "watch"] as const;
 export type AdoptionMode = (typeof adoptionModes)[number];
 export const adoptionVerdicts = ["adopt", "iterate", "defer", "drop"] as const;
 export type AdoptionVerdict = (typeof adoptionVerdicts)[number];

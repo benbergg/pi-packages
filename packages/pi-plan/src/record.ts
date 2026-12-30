@@ -1,6 +1,8 @@
 import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { capabilityGrantSchema } from "./governance.ts";
+import { capabilityGrantSchema } from "./capability.ts";
+import { ADVISOR_DELIVERABLES, MAX_ADVISORS, REVIEW_THINKING_LEVELS } from "./config.ts";
 import { pendingDocs } from './quality.ts';
 import { computeWorkspaceDiffFingerprint, findStaleVerifiedMilestones } from "./risk.ts";
 import {
@@ -18,19 +20,17 @@ import {
   type Plan,
 } from "./state.ts";
 
-const advisorDeliverables = ["candidates", "contract-audit", "verification-eval", "redteam"] as const;
-
 const advisorInputSchema = Type.Object(
   {
     name: Type.Optional(text),
     role: text,
     focus: text,
     inputs: Type.Optional(Type.Array(text, { minItems: 1 })),
-    deliverable: Type.Optional(Type.Enum(advisorDeliverables)),
+    deliverable: Type.Optional(Type.Enum(ADVISOR_DELIVERABLES)),
     exclude: Type.Optional(Type.Array(text, { minItems: 1 })),
     provider: Type.Optional(text),
     model: Type.Optional(text),
-    thinking: Type.Optional(Type.Enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const)),
+    thinking: Type.Optional(Type.Enum(REVIEW_THINKING_LEVELS)),
   },
   { additionalProperties: false },
 );
@@ -43,65 +43,103 @@ const chunkInputSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export const recordSchema = Type.Object(
-  {
-    action: Type.Enum(["checkpoint", "propose", "request_research", "request_advisory", "finish_advisory", "set_goal", "split", "request_design", "request_execution", "verify", "accept", "replan"]),
-    collaboration: Type.Optional(Type.Boolean({ description: "propose 或 request_execution 需要 Warp 成员时设为 true，随范围展示协作和费用" })),
-    scope: Type.Optional(Type.String({ pattern: "\\S", description: "request_design 填方案要点；request_research 填只读调研范围；request_advisory 填专家会诊/前沿调研聚焦范围；propose（正式计划必填）和 request_execution 只写批准后允许的实施对象、写入与验证范围、费用、外发及不可逆影响" })),
-    grantSpec: Type.Optional(capabilityGrantSchema),
-    mode: Type.Optional(Type.Enum(["advisory", "research"], { description: "仅 request_advisory 可选：advisory（默认，动态专家团会诊与立项评议）；research（前沿技术调研团收集与可行性扫描）" })),
-    goal: Type.Optional(Type.String({ pattern: "\\S", description: "set_goal 填收敛后的明确目标；split 单块派生时填子规划目标" })),
-    chunks: Type.Optional(Type.Array(chunkInputSchema, { minItems: 1, maxItems: 8, description: "仅 split：将当前大任务拆分为 1-8 个可独立规划的子块（每块含 title 短名与 goal 目标）" })),
-    chunkIndex: Type.Optional(Type.Integer({ minimum: 1, description: "仅 split 可选：指定立即派生并切换到第 N 个子块（从 1 开始）" })),
-    inheritDecisions: Type.Optional(Type.Boolean({ description: "仅 split 可选：子规划是否继承父规划已定决策，默认 true" })),
-    taskName: Type.Optional(Type.String({ pattern: "^[^`/\\\\\\r\\n]{1,20}$", description: "仅 set_goal 可选：同步更新 20 字以内的业务短名" })),
-    adoptionMode: Type.Optional(Type.Enum(adoptionModes, { description: "仅 set_goal 可选：立项模式（poc 预研验证 / incremental 增量接入 / full 正式研发 / watch 持续观察）" })),
-    sources: Type.Optional(Type.Array(text, { minItems: 1, description: "仅 set_goal 可选：关键前沿来源（URL/论文/开源项目/标杆引用）" })),
-    successCriteria: Type.Optional(Type.Array(text, { minItems: 1, description: "仅 set_goal 可选：立项成功指标（可量化或可复核的验收门槛）" })),
-    killCriteria: Type.Optional(Type.Array(text, { minItems: 1, description: "仅 set_goal 可选：止损线/放弃条件（触发即停止投入或降级）" })),
+const closed = { additionalProperties: false };
+const progress = {
+  decisions: Type.Optional(Type.Array(text, { description: "全量替换当前全部有效决策，包含理由，不是选项编号" })),
+  decisionsAppend: Type.Optional(Type.Array(text, { description: "只传新增决策（含理由），追加去重，不覆盖已有决策" })),
+  supersedeDecisions: Type.Optional(Type.Array(text, { minItems: 1, description: "将已被新需求/新决定推翻的旧决策移出当前活跃列表并归档至 supersededDecisions（支持完整条目或关键片段匹配）" })),
+  questions: Type.Optional(Type.Array(text, { description: "全部待决问题和选项含义；解决后传 []" })),
+  next: Type.Optional(Type.String()),
+};
+const execution = {
+  scope: Type.Optional(text),
+  collaboration: Type.Optional(Type.Boolean({ description: "propose 或 request_execution 需要 Warp 成员时设为 true，随范围展示协作和费用" })),
+  grantSpec: Type.Optional(capabilityGrantSchema),
+};
+const tools = Type.Array(text, { minItems: 1, uniqueItems: true, description: "额外只读工具名称" });
+const affected = Type.Optional(Type.Array(text, { description: "受影响的原里程碑名称" }));
+const docChanges = {
+  docImpact: Type.Optional(Type.Array(docImpact, { description: 'replan 逐文件列出受影响章节及里程碑，或说明无需修改的原因' })),
+};
+const verification = {
+  index: Type.Integer({ minimum: 1 }), evidence: text, ...evidenceSource,
+  outcome: Type.Optional(Type.Enum(["passed", "failed", "unverified"])),
+};
+const reuse = Type.Array(Type.Object({ index: verification.index, reason: text }, closed), { minItems: 1 });
+const verify = {
+  action: Type.Literal("verify"), ...progress, affected,
+  reuse: Type.Optional(reuse),
+};
+const proposal = {
+  action: Type.Literal("propose"), ...progress, ...execution, affected,
+  impactReason: Type.Optional(text),
+  dropMilestones: Type.Optional(Type.Array(text, { minItems: 1, uniqueItems: true, description: "修订时明确移除或改名替换的原里程碑" })),
+};
+const replan = { action: Type.Literal("replan"), ...progress, ...docChanges, affected };
+const coreActions = [
+  Type.Object({ action: Type.Literal("checkpoint"), ...progress, ...docChanges }, closed),
+  Type.Object({ action: Type.Literal("request_design"), scope: text }, closed),
+  Type.Object({ action: Type.Literal("request_execution"), ...execution, scope: text, replaceScope: Type.Optional(Type.Boolean()) }, closed),
+  Type.Object({ ...proposal, lightweight: Type.Literal(true), scope: text, validation: text }, closed),
+  Type.Object({
+    ...proposal, lightweight: Type.Optional(Type.Boolean()),
+    milestones: Type.Optional(Type.Array(text, { minItems: 1, uniqueItems: true, description: "提交全部里程碑；仅重显待审提案可省略" })),
+  }, closed),
+  Type.Object({ ...verify, ...verification }, closed),
+  Type.Object({ ...verify, results: Type.Array(Type.Object(verification, closed), { minItems: 1 }) }, closed),
+  Type.Object({ ...verify, reuse }, closed),
+  Type.Object({ ...replan, target: Type.Literal("patch"), patchMilestone: Type.Optional(text) }, closed),
+  Type.Object({ ...replan, target: Type.Optional(Type.Enum(["plan", "design"] as const)) }, closed),
+  Type.Object({
+    action: Type.Literal("accept"),
+    gapNotes: Type.Optional(Type.Record(Type.String(), text, { description: 'accept 按里程碑名称列出遗留影响和后续处理' })),
     verdict: Type.Optional(Type.Enum(adoptionVerdicts, { description: "仅 accept 可选：前沿/预研任务验收后的最终采纳结论（adopt 采纳推广 / iterate 继续迭代 / defer 暂缓观察 / drop 终止止损）" })),
     verdictNote: Type.Optional(Type.String({ pattern: "\\S", description: "仅 accept 可选：采纳结论的简短说明（附关键实测指标或止损理由）" })),
-    advisors: Type.Optional(Type.Array(advisorInputSchema, { minItems: 1, maxItems: 5, description: "仅 request_advisory 可选：动态定制本次会诊/调研的 1-5 位只读成员（省略时只返回研究指引，不读取名单或授予权限）" })),
-    replaceScope: Type.Optional(Type.Boolean({ description: "仅 request_execution：原计划不变，撤销当前执行与协作授权后重新确认范围，取消也不恢复旧权限" })),
-    target: Type.Optional(Type.Enum(["patch", "plan", "design"], { description: "仅 replan：patch（局部微调：不改架构/契约/表结构或外发边界，免双审批，可配合 patchMilestone 追加精准验收项）；plan（默认，仅修订实施计划，不重审技术方案）；design（架构/契约/核心规则重设计，退回技术方案修订）" })),
-    patchMilestone: Type.Optional(text),
-    docImpact: Type.Optional(Type.Array(docImpact, { description: 'replan 逐文件列出受影响章节及里程碑，或说明无需修改的原因' })),
-    impactReason: Type.Optional(text),
-    reuse: Type.Optional(Type.Array(Type.Object({ index: Type.Integer({ minimum: 1 }), reason: text }), { minItems: 1 })),
-    gapNotes: Type.Optional(Type.Record(Type.String(), text, { description: 'accept 按里程碑名称列出遗留影响和后续处理' })),
-    tools: Type.Optional(Type.Array(text, { minItems: 1, uniqueItems: true, description: "request_research 或 request_advisory：临时只读放行的外部工具名列表（如 mcp、mcp__vortex、web_search），调研团获批后将透传给共享只读成员，不可包含写入或命令工具" })),
-    decisions: Type.Optional(Type.Array(text, { description: "全量替换当前全部有效决策，包含理由，不是选项编号" })),
-    decisionsAppend: Type.Optional(Type.Array(text, { description: "只传新增决策（含理由），追加去重，不覆盖已有决策" })),
-    supersedeDecisions: Type.Optional(Type.Array(text, { minItems: 1, description: "将已被新需求/新决定推翻的旧决策移出当前活跃列表并归档至 supersededDecisions（支持完整条目或关键片段匹配）" })),
-    questions: Type.Optional(Type.Array(text, { description: "全部待决问题和选项含义；解决后传 []" })),
-    next: Type.Optional(Type.String()),
-    milestones: Type.Optional(
-      Type.Array(text, { minItems: 1, uniqueItems: true, description: "按实施顺序列出全部里程碑名称" }),
-    ),
-    lightweight: Type.Optional(Type.Boolean({ description: "无正文简案：传 scope 和 validation，或 scope 和 milestones 清单，直接请求执行确认" })),
-    validation: Type.Optional(Type.String({ pattern: "\\S", description: "简案不传 milestones 时必填，说明如何验证目标" })),
-    index: Type.Optional(Type.Integer({ minimum: 1 })),
-    affected: Type.Optional(Type.Array(text, { description: "propose 修订时需要重新验证的原里程碑名称" })),
-    dropMilestones: Type.Optional(
-      Type.Array(text, {
-        minItems: 1,
-        uniqueItems: true,
-        description: "propose 修订时显式废弃或已改名替代的旧里程碑名称（必须引用原里程碑，且不得与 milestones 或 affected 重叠）",
-      }),
-    ),
-    outcome: Type.Optional(Type.Enum(["passed", "failed", "unverified"])),
-    evidence: Type.Optional(text),
-    ...evidenceSource,
-    results: Type.Optional(
-      Type.Array(Type.Object({ index: Type.Integer({ minimum: 1 }), evidence: text, ...evidenceSource, outcome: Type.Optional(Type.Enum(["passed", "failed", "unverified"])) }), {
-        minItems: 1,
-        description: "verify 一次记录多条里程碑证据，与 index/evidence 互斥",
-      }),
-    ),
-  },
-  { additionalProperties: false },
-);
-export type Update = Static<typeof recordSchema>;
+  }, closed),
+] as const;
+
+const charter = {
+  adoptionMode: Type.Optional(Type.Enum(adoptionModes, { description: "仅 set_goal 可选：立项模式（poc 预研验证 / incremental 增量接入 / full 正式研发 / watch 持续观察）" })),
+  sources: Type.Optional(Type.Array(text, { minItems: 1, description: "仅 set_goal 可选：关键前沿来源（URL/论文/开源项目/标杆引用）" })),
+  successCriteria: Type.Optional(Type.Array(text, { minItems: 1, description: "仅 set_goal 可选：立项成功指标（可量化或可复核的验收门槛）" })),
+  killCriteria: Type.Optional(Type.Array(text, { minItems: 1, description: "仅 set_goal 可选：止损线/放弃条件（触发即停止投入或降级）" })),
+};
+const split = { action: Type.Literal("split"), inheritDecisions: Type.Optional(Type.Boolean()) };
+const chunkIndex = Type.Integer({ minimum: 1 });
+const specialistActions = [
+  Type.Object({ action: Type.Literal("set_goal"), goal: text, ...progress, ...charter,
+    taskName: Type.Optional(Type.String({ pattern: "^[^`/\\\\\\r\\n]{1,20}$", description: "仅 set_goal 可选：同步更新 20 字以内的业务短名" })),
+  }, closed),
+  Type.Object({ ...split, goal: text, taskName: Type.Optional(text) }, closed),
+  Type.Object({ ...split, chunkIndex }, closed),
+  Type.Object({ ...split, chunks: Type.Array(chunkInputSchema, { minItems: 1, maxItems: 8 }), chunkIndex: Type.Optional(chunkIndex) }, closed),
+  Type.Object({ action: Type.Literal("request_research"), scope: text, tools }, closed),
+  Type.Object({
+    action: Type.Literal("request_advisory"), scope: text, tools: Type.Optional(tools),
+    mode: Type.Optional(Type.Enum(["advisory", "research"] as const)),
+    advisors: Type.Optional(Type.Array(advisorInputSchema, { minItems: 1, maxItems: MAX_ADVISORS })),
+  }, closed),
+  Type.Object({ action: Type.Literal("finish_advisory") }, closed),
+] as const;
+
+// 宿主要求工具根节点为 object；判别联合放在 request 内，避免根级 anyOf 被供应商丢弃。
+const request = Type.Union([...coreActions, ...specialistActions]);
+export const recordSchema = Type.Object({ request }, closed);
+export const recordActions = request.anyOf.map(schema => schema.properties.action.const);
+export type Update = Static<typeof recordSchema>["request"];
+export type Action<K extends Update["action"]> = Extract<Update, { action: K }>;
+
+// 旧会话仍可能按平铺参数续接，统一走同一套动作校验。
+export function prepareRecord(input: unknown): Static<typeof recordSchema> {
+  const args = input && typeof input === "object" && "action" in input ? { request: input } : input;
+  if (!Value.Check(recordSchema, args)) {
+    const request = args && typeof args === "object" && "request" in args ? args.request : undefined;
+    if (request && typeof request === "object" && "action" in request && request.action === "verify")
+      throw new Error("verify 参数与动作不匹配：单条用 index + evidence，批量用 results，不要同时传；沿用证据用 reuse。");
+    throw new Error("plan_record 参数与动作不匹配，请按 request.action 提交对应字段。");
+  }
+  return args;
+}
 // 只识别开头明确限制整轮的声明，不把“不执行性能采样”等局部限制当成拒绝执行。
 export function reviewOnly(scope: string) {
   return /^\s*(?:本轮|本次)?(?:仅|只)(?:审阅|评审|提交)(?:修订)?(?:实施)?计划(?:供审阅|供评审)?[，,、；;\s]*不执行(?=[。.!！；;，,\s]|$)/u.test(scope);
@@ -166,7 +204,7 @@ export function acceptanceHint(p: Plan, fingerprint?: string) {
 
 export async function record(
   p: Plan,
-  u: Update,
+  u: Action<"checkpoint" | "propose" | "set_goal" | "verify" | "replan">,
   ctx: ExtensionContext,
   authorized: boolean,
   save: (p: Plan) => void,
@@ -198,8 +236,7 @@ export async function record(
   if (u.action === "replan") {
     const target = u.target ?? 'plan';
     const affected = new Set(u.affected);
-    const patchName = u.patchMilestone?.trim();
-    if (patchName && target !== 'patch') throw new Error('仅 patch 可以追加局部验收项');
+    const patchName = u.target === "patch" ? u.patchMilestone?.trim() : undefined;
     if (patchName && p.milestones.some(m => m.name === patchName)) affected.add(patchName);
     if ([...affected].some(name => !p.milestones.some(m => m.name === name))) throw new Error('affected 必须引用原里程碑');
     const added = patchName && !affected.has(patchName) ? [patchName] : [];
@@ -236,7 +273,7 @@ export async function record(
             : "";
       const actionGuide = authorized
         ? "当前仍保留执行授权且改动在白名单内，可用 plan_document(intent:'sync') 按文件同步登记章节后实施并 verify，无需重写实施计划或重新 propose。"
-        : "可用 plan_document(intent:'sync', docPath, section, content) 局部同步变更（不触发设计重审），无需重写实施计划；随后调用一次 plan_record(action:\"request_execution\", scope:...) 确认后即可执行。";
+        : "可用 plan_document(intent:'sync', docPath, section, content) 局部同步变更（不触发设计重审），无需重写实施计划；随后调用一次 plan_record(request:{action:\"request_execution\", scope:...}) 确认后即可执行。";
       return `已记录局部微调变更 · ${phase(p)}（未重置无关里程碑）\n${actionGuide}${cleanupNote}`;
     }
     delete p.scope;
@@ -344,13 +381,13 @@ export async function record(
         throw new Error('当前任务要求正式计划，不能用简案跳过审核');
       if (u.lightweight && (p.documents.design || p.documents.plan || p.pendingRevision))
         throw new Error('已有正文或待修订内容，不能用轻量提交跳过审核');
-      if (u.lightweight && !u.milestones) {
-        if (!canSimplify(p) || !u.scope?.trim() || reviewOnly(u.scope) || !u.validation?.trim())
+      const milestones = "validation" in u ? [p.goal] : u.milestones;
+      if ("validation" in u) {
+        if (!canSimplify(p) || reviewOnly(u.scope))
           throw new Error('简案仅限初次轻量或自动规划，先解决待决问题并提供 scope 和 validation');
-        u.milestones = [p.goal];
         p.validation = u.validation.trim();
       } else delete p.validation;
-      if (!u.milestones || p.questions.length) throw new Error("先解决待决问题并提供 milestones");
+      if (!milestones || p.questions.length) throw new Error("先解决待决问题并提供 milestones");
       if (needsDesign(p) && !(u.lightweight && !p.documents.design && !p.documents.plan) && !(isBugfix(p) && Boolean(p.documents.plan)))
         throw new Error("先保存技术方案并等待确认，不能用需求答复代替方案确认");
       if (p.status === "plan_drafting") throw new Error("先按已确认的技术方案保存实施计划正文");
@@ -360,7 +397,7 @@ export async function record(
       if (pendingDocs(p).length) throw new Error('请先同步变更涉及的文档');
       const revisions = p.changes?.filter(c => c.target !== 'patch' && !c.proposed) ?? [];
       if (u.dropMilestones?.some(name => !previous.some(m => m.name === name))) throw new Error("dropMilestones 必须引用原里程碑");
-      if (u.dropMilestones?.some(name => u.milestones!.includes(name))) throw new Error("dropMilestones 不能包含仍在 milestones 中的名称");
+      if (u.dropMilestones?.some(name => milestones.includes(name))) throw new Error("dropMilestones 不能包含仍在 milestones 中的名称");
       if (previous.some(m => m.evidence || m.outcome) && (p.revised || revisions.length) && !u.affected) throw new Error('请明确 affected，无影响传 [] 并说明依据');
       const affected = new Set([...u.affected ?? [], ...revisions.flatMap(c => c.affected)]);
       const dropped = new Set(u.dropMilestones);
@@ -375,13 +412,13 @@ export async function record(
         if (u.impactReason && revisions.length) change.reason += `；${u.impactReason}`;
         change.affected = [...affected].filter(n => !dropped.has(n));
         change.dropped = [...dropped];
-        change.added = u.milestones.filter(n => !previous.some(m => m.name === n));
+        change.added = milestones.filter(n => !previous.some(m => m.name === n));
         for (const c of revisions) c.proposed = true;
       }
       if (u.affected?.some(name => !previous.some(m => m.name === name))) throw new Error("affected 必须引用原里程碑");
       if (u.affected?.some(name => dropped.has(name))) throw new Error("affected 与 dropMilestones 不能包含同一里程碑");
       const keptPrevious = previous.map(m => m.name).filter(name => !dropped.has(name));
-      const names = new Set([...u.milestones, ...keptPrevious]);
+      const names = new Set([...milestones, ...keptPrevious]);
       p.milestones = [...names].map(name => {
         const old = previous.find(m => m.name === name);
         if (!old) return { name };
@@ -397,11 +434,7 @@ export async function record(
       break;
     }
     case "verify": {
-      if (!u.results && !u.reuse && u.index === undefined) throw new Error("单条 verify 缺少 index");
-      if (u.index === undefined && (u.evidenceType || u.toolRef)) throw new Error('evidenceType 和 toolRef 请随单条 index 或 results 逐项填写');
-      if (u.results && (u.index !== undefined || u.evidence !== undefined || u.outcome !== undefined))
-        throw new Error("verify 用 index+evidence 或 results，不要同时传");
-      const entries = u.results ?? (u.index !== undefined && u.evidence ? [{ index: u.index, evidence: u.evidence, outcome: u.outcome, evidenceType: u.evidenceType, toolRef: u.toolRef }] : []);
+      const entries = "results" in u ? u.results : "index" in u ? [u] : [];
       if (
         !authorized ||
         (p.status !== "executing" && p.status !== "acceptance_pending") ||

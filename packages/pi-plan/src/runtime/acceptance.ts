@@ -5,7 +5,7 @@ import { acceptance, acceptanceFacts, directCompletion } from "../actions.ts";
 import type { Choices } from "../choice.ts";
 import { resolveWikiDocPath } from "../config.ts";
 import { logEvent } from "../diagnostics.ts";
-import { reviewOnly, type Update } from "../record.ts";
+import { reviewOnly, type Action } from "../record.ts";
 import { collectWorkspaceDiffText, computeWorkspaceDiffFingerprint, findStaleVerifiedMilestones, formatAcceptanceCard, scanWorkspaceDiff, type WorkspaceDiffScan } from "../risk.ts";
 import { childResults, create, dir, projectTaskReadModel, recordReview, save, summary, type Plan } from "../state.ts";
 import { runWebReview } from "../web-review.ts";
@@ -72,6 +72,8 @@ interface AcceptanceRuntime extends TaskRuntime {
   finish(ctx: ExtensionContext, plan: Plan): void;
 }
 
+export type Acceptance = ReturnType<typeof createAcceptance>;
+
 export function createAcceptance(runtime: AcceptanceRuntime) {
   const { pi, session, get, update, display, choices, authorize, focus, finish } = runtime;
   const { choose } = choices;
@@ -102,7 +104,7 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
     pi.sendUserMessage(`调用 plan_wiki preview，预览 ${p.taskId} 的结项动作。`);
   }
 
-  async function accept(ctx: ExtensionToolContext, u: Update) {
+  async function accept(ctx: ExtensionToolContext, u: Action<"accept">) {
     if (session.gateBlockedThisTurn) throw new Error("本轮已暂缓或仅通过代码验收，不再发起验收。");
     let p = get();
     const children = childResults(p);
