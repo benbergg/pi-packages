@@ -242,6 +242,36 @@ test("deep review option hidden without pi-warp and gated strictly to shared rea
   assert.match(writeErr.result.content[0].text, /规划只读/);
 });
 
+for (const status of ['approval_pending', 'acceptance_pending']) {
+  test(`必要评审登记为待决时拒绝批准或验收：${status}`, async t => {
+    const f = await setupSession(t, { withWarp: false });
+    const p = create('接口兼容性', f.cwd, 'local');
+    p.status = status;
+    p.scope = '仅修改本地接口';
+    p.questions = ['必要的兼容性评审是否已通过？'];
+    const accepting = status === 'acceptance_pending';
+    p.milestones = [{ name: '兼容旧调用', ...(accepting ? { evidence: 'node --test passed' } : {}) }];
+    await localDocument(p, 'plan', '# 实施计划');
+    save(p);
+    await f.session.prompt(`/plan resume ${p.id}`);
+    f.answers.push(accepting ? '验收并结项并应用以上变更' : '确认并执行');
+    mockTurns(f.session, [
+      { content: [
+        { type: 'toolCall', id: 'gate', name: 'plan_record', arguments: accepting ? { action: 'accept' } : { action: 'request_execution', scope: p.scope } },
+        { type: 'toolCall', id: 'write', name: 'write', arguments: { path: 'blocked.txt', content: 'no' } },
+      ] },
+      { content: [{ type: 'text', text: '等待评审' }] },
+    ]);
+    await f.session.prompt('尝试推进');
+    await f.session.waitForIdle();
+    assert.deepEqual(f.toolResults.map(r => r.isError), [true, true]);
+    assert.match(f.toolResults[0].result.content[0].text, /待决|未决/);
+    assert.equal(f.panels.length, 0);
+    assert.equal(load(p.id).status, status);
+    assert.deepEqual(load(p.id).reviews, p.reviews);
+  });
+}
+
 test("启用 Warp 时设计与计划首次提交即人工审核，验证不自动派审", async (t) => {
   const f = await setupSession(t, { withWarp: true });
 

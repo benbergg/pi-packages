@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -159,7 +159,7 @@ test("旧 bugfix 恢复后保持只读，仍校验旧单文档并等待用户明
   assert.equal(resolveGovernancePolicy(restored).tier, "L1");
   assert.match(summary(restored), /规划中 · L1/);
   assert.doesNotMatch(instructions(restored, false), /Bugfix|修复单|hotfix|plan depth/);
-  const bugfixDoc = "修改 src/query.ts，执行 npm test。执行范围：不修改其他服务。";
+  const bugfixDoc = "## 修复范围\n修改 src/query.ts，执行 npm test。执行范围：不修改其他服务。";
   mockTurns(session, [
     {
       content: [
@@ -225,6 +225,33 @@ test("旧 bugfix 恢复后保持只读，仍校验旧单文档并等待用户明
   const replanRes = toolResults.find((r) => r.id === "c4");
   assert.equal(replanRes?.isError, false);
   assert.equal(list()[0].status, "plan_drafting");
+
+  answers.push('确认计划并执行', '验收并结项并应用以上变更');
+  const revised = `${bugfixDoc}\n补测容量为零的查询。`;
+  const calls = [
+    ['plan_record', { action: 'checkpoint', docImpact: [{ docPath: active[0].documents.plan, sections: ['修复范围'] }] }],
+    ['plan_document', { kind: 'plan', intent: 'revise', section: '修复范围', content: revised }],
+    ['plan_record', { action: 'propose', milestones: ['修复容量查询并通过本地回归'], scope: '只修改 src/query.ts 并运行本地测试' }],
+    ['write', { path: 'src/query.ts', content: 'export const capacity = 0;' }],
+    ['plan_record', { action: 'verify', index: 1, evidence: 'node --test passed' }],
+    ['plan_record', { action: 'accept' }],
+  ];
+  toolResults.length = 0;
+  mockTurns(session, [
+    { content: calls.map(([name, args], i) => ({ type: 'toolCall', id: `finish${i}`, name, arguments: args })) },
+    { content: [{ type: 'text', text: '完成' }] },
+  ]);
+  await session.prompt('修订后重新提交并验收');
+  await session.waitForIdle();
+  assert.deepEqual(toolResults.map(r => r.isError), calls.map(() => false), JSON.stringify(toolResults));
+  assert.deepEqual(list(), []);
+  const [archived] = list(true);
+  assert.equal(archived.id, old.id);
+  assert.equal(archived.workflow, 'bugfix');
+  assert.equal(archived.status, 'completed');
+  assert.equal(archived.milestones[0].evidence, 'node --test passed');
+  assert.deepEqual(Object.keys(archived.documents), ['plan']);
+  assert.ok(readFileSync(archived.documents.plan, 'utf8').includes(revised));
 });
 
 test("故障词按普通任务启动，不弹模式选择", async (t) => {

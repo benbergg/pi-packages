@@ -10,194 +10,14 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
-import {
-  createAgentSession,
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-  ModelRuntime,
-} from "@earendil-works/pi-coding-agent";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { getKeybindings } from "@earendil-works/pi-tui";
-import { list, save } from "../src/state.ts";
+import { fixture } from "./session-fixture.mjs";
+import { list, save, projectTaskReadModel, summary } from "../src/state.ts";
 import { designReview, explicit, instructions, planReview } from "../src/policy.ts";
 import { review } from "../src/review.ts";
 import { capability } from "../src/wiki.ts";
 
-// Use the real Pi runner and file tools, but supply deterministic model turns locally.
-async function fixture(
-  t,
-  withWiki = false,
-  tmp = mkdtempSync(join(tmpdir(), "plan-test-")),
-  compaction,
-  warpOrder,
-) {
-  const agentDir = join(tmp, "agent"),
-    cwd = join(tmp, "project"),
-    root = join(tmp, "wiki");
-  for (const d of [agentDir, cwd, root]) mkdirSync(d, { recursive: true });
-  Object.assign(process.env, {
-    PI_OFFLINE: "1",
-    PI_CODING_AGENT_DIR: agentDir,
-    PI_WIKI_GLOBAL_ROOT: root,
-    PI_WIKI_CONFIG: join(tmp, "config.json"),
-    OPENAI_API_KEY: "test-only",
-  });
-  const modelRuntime = await ModelRuntime.create({ agentDir });
-  const model = modelRuntime.getModel("openai", "gpt-4o");
-  assert.ok(model);
-  const paths = [resolve(import.meta.dirname, "../extensions/plan.ts")];
-  if (warpOrder) paths[warpOrder](resolve(import.meta.dirname, "../../pi-warp/index.ts"));
-  if (process.env.PI_ASK_TEST_EXTENSION) paths.push(resolve(process.env.PI_ASK_TEST_EXTENSION));
-  else if (warpOrder) paths.push(resolve(import.meta.dirname, '../../pi-ask/index.ts'));
-  if (withWiki) paths.unshift(resolve(import.meta.dirname, "../../pi-wiki/extensions/wiki/index.ts"));
-  const resourceLoader = new DefaultResourceLoader({
-    agentDir,
-    cwd,
-    additionalExtensionPaths: paths,
-    noSkills: true,
-    noPromptTemplates: true,
-    noThemes: true,
-  });
-  await resourceLoader.reload();
-  const { session: s } = await createAgentSession({
-    agentDir,
-    cwd,
-    resourceLoader,
-    modelRuntime,
-    model,
-    sessionManager: SessionManager.inMemory(cwd),
-    settingsManager: compaction && SettingsManager.inMemory({ compaction }),
-  });
-  t.after(() => s.dispose());
-  const notes = [],
-    widgets = [],
-    panels = [],
-    results = [],
-    errors = [],
-    answers = [];
-  await s.bindExtensions({
-    mode: "tui",
-    uiContext: {
-      setWidget(_key, lines) { widgets.push(lines?.join("\n")); },
-      setStatus() {},
-      notify(m) {
-        notes.push(m);
-      },
-      async custom(factory, options) {
-        const answer = answers.shift();
-        const theme = { fg: (_, text) => text, bold: (text) => text };
-        let result;
-        const panel = await factory({ mode: "fullscreen", terminal: { rows: 50 }, requestRender() {} }, theme, getKeybindings(), (v) => { result = v; });
-        const rows = panel.render(100).map((line) => line.trim());
-        panels.push(rows.join("\n"));
-        const index = rows.findIndex((line) => line.endsWith(`. ${answer}`));
-        if (typeof answer === "string") assert.notEqual(index, -1, rows.join("\n"));
-        if (answer?.text) {
-          const other = rows.find(line => line.includes("其他：自由输入"));
-          if (other) panel.handleInput(other.match(/(\d+)\. /)[1]);
-          for (const char of answer.text) panel.handleInput(char);
-          panel.handleInput("\r");
-        } else if (options?.blocked?.kind === "permission") {
-          assert.ok(!rows.some(row => row.startsWith("❯")), rows.join("\n"));
-          panel.handleInput("\r");
-          assert.equal(result, undefined);
-          assert.match(panel.render(100).join("\n"), /请先选择/);
-          if (answer) {
-            panel.handleInput(index >= 0 ? rows[index].match(/(\d+)\. /)[1] : "1");
-            assert.equal(result, undefined);
-            panel.handleInput("\r");
-          } else panel.handleInput("\x1b");
-        } else panel.handleInput(index >= 0 ? rows[index].match(/(\d+)\. /)[1] : answer ? "1" : "\x1b");
-        panel.dispose();
-        return result;
-      },
-      async select(_title, options, opts) {
-        panels.push([_title, ...options].join("\n"));
-        if (answers[0]?.text) return "其他：自由输入";
-        const answer = answers.shift();
-        if (typeof answer === "string") assert.ok(options.includes(answer), `${answer}: ${options}`);
-        if (opts?.blockedKind === "permission") {
-          assert.equal(options[0], "暂缓并退出");
-          if (!answer) return options[0];
-          if (answer === true) return options[1];
-        }
-        return answer === true ? options[0] : answer || undefined;
-      },
-      input: async () => answers.shift()?.text,
-    },
-    onError: (e) => errors.push(e),
-  });
-  let turns = [],
-    id = 0;
-  s.subscribe((e) => {
-    if (e.type === "tool_execution_end") results.push(e);
-  });
-  s.agent.streamFunction = () => {
-    const stream = createAssistantMessageEventStream();
-    const call = s.isCompacting ? undefined : turns.shift();
-    const batch = call && (Array.isArray(call[0]) ? call : [call]);
-    const message = {
-      role: "assistant",
-      provider: model.provider,
-      api: model.api,
-      model: model.id,
-      timestamp: Date.now(),
-      stopReason: call ? "toolUse" : "stop",
-      usage: {
-        input: 1,
-        output: 1,
-        totalTokens: 2,
-        cacheRead: 0,
-        cacheWrite: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      content: call
-        ? batch.map(([name, args]) => ({
-            type: "toolCall",
-            id: `test${++id}`,
-            name,
-            arguments: args,
-          }))
-        : [{ type: "text", text: "ok" }],
-    };
-    stream.push({ type: "start", partial: message });
-    stream.push({ type: "done", reason: message.stopReason, message });
-    stream.end();
-    return stream;
-  };
-  async function prompt(text, calls = [], options = {}) {
-    results.length = 0;
-    turns = [...calls];
-    if (typeof text === 'function') await text();
-    else await s.prompt(text, options);
-    await new Promise((r) => setImmediate(r));
-    await s.waitForIdle();
-    assert.deepEqual(errors, []);
-    assert.equal(
-      turns.length,
-      0,
-      JSON.stringify({ notes, last: s.messages.at(-1) }),
-    );
-    return results
-      .filter((e) => !e.parentToolCallId)
-      .map((e) => ({
-        error: e.isError,
-        text: e.result.content[0]?.text,
-        details: e.result.details,
-      }));
-  }
-  async function pressF6() {
-    const runner = s.extensionRunner;
-    await runner.getShortcuts({}).get("f6").handler(runner.createContext());
-    await new Promise(r => setImmediate(r));
-    await s.waitForIdle();
-  }
-  return { tmp, cwd, root, s, modelRuntime, prompt, notes, answers, results, panels, widgets, pressF6 };
-}
 const write = ["write", { path: "output.txt", content: "changed" }];
 const validPlan = (title = "实施计划", milestones = ["运行验证"]) =>
   [
@@ -702,6 +522,34 @@ test('要求正式计划沿用 deep 与 L3，撤回待确认简案，恢复后�
   assert.match(results[0].text, /正式计划|L3/);
 });
 
+test('普通研发读写不建档、不注入规划、不增加模型轮次', async t => {
+  const f = await fixture(t);
+  const counts = f.observe();
+  const results = await f.prompt('修改并读回文案', [write, ['read', { path: 'output.txt' }]]);
+  assert.deepEqual(results.map(r => r.error), [false, false]);
+  assert.equal(results[1].text, 'changed');
+  assert.deepEqual(list(), []);
+  assert.deepEqual(list(true), []);
+  assert.deepEqual(f.panels, []);
+  assert.equal(await counts.injection(), undefined);
+  assert.deepEqual(counts(), { streams: 3, complete: 0, sent: [], compactions: 0 });
+});
+
+test('局部修复到验收只消耗启动、四次工具和一次收尾', async t => {
+  const f = await fixture(t);
+  const counts = f.observe();
+  await f.prompt('/plan 修正按钮文案');
+  f.answers.push('确认并执行', '验收并结项并应用以上变更');
+  const results = await f.prompt('实施并验收', [
+    ['plan_record', { request: simple }], write,
+    ['plan_record', { action: 'verify', index: 1, evidence: 'node --test passed' }],
+    ['plan_record', { action: 'accept' }],
+  ]);
+  assert.deepEqual(results.map(r => r.error), [false, false, false, false], JSON.stringify(results));
+  assert.equal(list(true)[0].status, 'completed');
+  assert.deepEqual(counts(), { streams: 6, complete: 0, sent: ['修正按钮文案'], compactions: 0 });
+});
+
 test('局部修复无正文一次授权，空白会话恢复显示有效决定、遗留与只读原因', async t => {
   const first = await fixture(t);
   await first.prompt('/plan 修正按钮文案');
@@ -725,11 +573,13 @@ test('局部修复无正文一次授权，空白会话恢复显示有效决定�
 
 for (const entry of ['tool', 'F6', 'done']) test(`仅确认设计后只读停止，主动结项才验收：${entry}`, async t => {
   const f = await fixture(t);
+  const counts = f.observe();
   await f.prompt('/plan 仅交付设计');
   f.answers.push('确认本次设计');
   const [saved] = await f.prompt('保存', [['plan_document', {kind:'design', content:'# 设计', ...(entry === 'tool' ? {scope:'只读设计'} : {})}]]);
   if (entry === 'done') await f.prompt('/plan done');
   if (entry === 'F6') await f.pressF6();
+  assert.deepEqual(counts(), { streams: entry === 'tool' ? 2 : 3, complete: 0, sent: ['仅交付设计'], compactions: 0 });
   if (entry === 'tool') assert.match(saved.text, /设计已确认，未实施/);
   const p = list()[0];
   assert.equal(p.status, 'acceptance_pending');
@@ -977,6 +827,36 @@ test("日志目录不可写时提示一次，不中断规划", async (t) => {
 test("独立的执行短语才授权", () => {
   for (const text of ["开始吧", "执行", "执行吧！", "按计划执行"]) assert.ok(explicit({ source: "interactive", text }));
   for (const text of ["确认", "好的", "不要执行吧", "按计划执行，但不写库"]) assert.ok(!explicit({ source: "interactive", text }));
+});
+
+test('before_agent_start 五阶段常驻注入不超过基线（扣除动态任务摘要）', async t => {
+  const f = await fixture(t);
+  const counts = f.observe();
+  async function check(status, ceiling, executing = false) {
+    const [p] = list();
+    assert.equal(p.status, status);
+    await f.prompt('查看进度');
+    const text = await counts.injection();
+    const task = projectTaskReadModel(p, { current: p, cwd: f.cwd, executing, grant: { cwd: f.cwd, collaboration: false } });
+    const dynamic = summary(p, task);
+    assert.ok(text.includes(dynamic), text);
+    const length = text.length - dynamic.length;
+    assert.ok(length <= ceiling, `${status}: ${length} > ${ceiling}`);
+  }
+  await f.prompt('/plan 导出兼容旧编码');
+  await check('planning', 706);
+  await f.prompt('保存设计', [['plan_document', { kind: 'design', content: '# 设计' }]]);
+  await check('design_pending', 1242);
+  f.answers.push('确认方案并编写实施计划');
+  await f.prompt('提交设计', [['plan_record', { action: 'request_design', scope: '兼容旧编码' }]]);
+  await check('plan_drafting', 1567);
+  f.answers.push('确认计划并执行');
+  const submitted = await f.prompt('提交计划', [['plan_document', { kind: 'plan', content: validPlan() }],
+    ['plan_record', { action: 'propose', scope: '修改 src/app.ts', milestones: ['运行验证'] }]]);
+  assert.ok(submitted.every(r => !r.error), JSON.stringify(submitted));
+  await check('executing', 2406, true);
+  await f.prompt('验证', [['plan_record', { action: 'verify', index: 1, evidence: 'node --test passed' }]]);
+  await check('acceptance_pending', 2524);
 });
 
 test("阶段职责：按阶段裁剪指令，同一目标和决定贯穿设计、计划、执行和验收", async (t) => {
