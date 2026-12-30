@@ -65,7 +65,7 @@ export const recordSchema = Type.Object(
     verdictNote: Type.Optional(Type.String({ pattern: "\\S", description: "仅 accept 可选：采纳结论的简短说明（附关键实测指标或止损理由）" })),
     advisors: Type.Optional(Type.Array(advisorInputSchema, { minItems: 1, maxItems: 5, description: "仅 request_advisory 可选：动态定制本次会诊/调研的 1-5 位只读成员（省略时只返回研究指引，不读取名单或授予权限）" })),
     replaceScope: Type.Optional(Type.Boolean({ description: "仅 request_execution：原计划不变，撤销当前执行与协作授权后重新确认范围，取消也不恢复旧权限" })),
-    target: Type.Optional(Type.Enum(["patch", "plan", "design"], { description: "仅 replan：patch（局部微调：不改架构/契约/表结构或外发边界，免双审批与自动评审，可配合 patchMilestone 追加精准验收项）；plan（默认，仅修订实施计划，不重审技术方案）；design（架构/契约/核心规则重设计，退回技术方案修订）" })),
+    target: Type.Optional(Type.Enum(["patch", "plan", "design"], { description: "仅 replan：patch（局部微调：不改架构/契约/表结构或外发边界，免双审批，可配合 patchMilestone 追加精准验收项）；plan（默认，仅修订实施计划，不重审技术方案）；design（架构/契约/核心规则重设计，退回技术方案修订）" })),
     patchMilestone: Type.Optional(text),
     docImpact: Type.Optional(Type.Array(docImpact, { description: 'replan 逐文件列出受影响章节及里程碑，或说明无需修改的原因' })),
     impactReason: Type.Optional(text),
@@ -233,7 +233,6 @@ export async function record(
     registerImpact(change, u.docImpact ?? []);
     (p.changes ??= []).push(change);
     delete p.codeAccepted;
-    if (p.autoReviewed) delete p.autoReviewed.execution;
     delete p.pendingFeedback;
     if (u.target === "patch") {
       if (!['acceptance_pending','executing','ready'].includes(p.status) || !p.milestones.length) {
@@ -258,7 +257,7 @@ export async function record(
       const actionGuide = authorized
         ? "当前仍保留执行授权且改动在白名单内，可用 plan_document(intent:'sync') 按文件同步登记章节后实施并 verify，无需重写实施计划或重新 propose。"
         : "可用 plan_document(intent:'sync', docPath, section, content) 局部同步变更（不触发设计重审），无需重写实施计划；随后调用一次 plan_record(action:\"request_execution\", scope:...) 确认后即可执行。";
-      return `已记录局部微调变更 · ${phase(p)}（未重置无关里程碑、不触发自动评审）\n${actionGuide}${cleanupNote}`;
+      return `已记录局部微调变更 · ${phase(p)}（未重置无关里程碑）\n${actionGuide}${cleanupNote}`;
     }
     delete p.scope;
     delete p.grantSpec;
@@ -273,19 +272,10 @@ export async function record(
     delete p.validation;
     p.replanFocus = u.next?.trim() || (toPlan ? "按问题或审核意见局部修订实施计划" : "按问题或审核意见局部修订技术方案");
     if (toPlan) {
-      if (p.autoReviewed) {
-        delete p.autoReviewed.plan;
-        delete p.autoReviewed.execution;
-      }
       p.pendingRevision = "plan";
       p.status = "plan_drafting";
       p.next = u.next ?? "按问题或审核意见修订实施计划，再重新提交审核";
     } else {
-      if (p.autoReviewed) {
-        delete p.autoReviewed.design;
-        delete p.autoReviewed.execution;
-        if (!p.hasExecuted) delete p.autoReviewed.plan;
-      }
       p.pendingRevision = "design";
       p.status = "planning";
       p.next = u.next ?? "澄清问题，核对技术方案";
@@ -414,7 +404,7 @@ export async function record(
         p.pendingRevision || p.replanFocus || (p.governance?.replanCount ?? 0) > 0 || p.reviews?.some((r) => r.verdict === "rejected"),
       );
       const cleanupHint = hasPriorRejectionOrReplan && p.decisions.length > answered.length
-        ? "\n（提示：若以上新决定推翻了此前已定决策，请用 plan_record checkpoint(supersedeDecisions: [...]) 或 decisions 替换清理冲突旧条目，避免污染后续评审与压缩摘要。）"
+        ? "\n（提示：若以上新决定推翻了此前已定决策，请用 plan_record checkpoint(supersedeDecisions: [...]) 或 decisions 替换清理冲突旧条目，避免污染后续评审。）"
         : "";
       return answered.join("\n") + cleanupHint;
     }
@@ -536,7 +526,6 @@ export async function record(
       }
       p.status = 'executing';
       delete p.codeAccepted;
-      if (p.autoReviewed) delete p.autoReviewed.execution;
       const passedCount = p.milestones.length - remaining.length;
       if (u.next?.trim()) {
         p.next = u.next;

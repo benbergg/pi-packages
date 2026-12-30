@@ -150,7 +150,7 @@ test("formatAcceptanceCard 输出风险分级、截断文件清单、评审摘�
   assert.match(card, /其余 2 个文件/);
   assert.match(card, /撤回提示：/);
   assert.match(card, /设计 2 轮 \/ 计划 0 轮（驳回 1 次）/);
-  assert.match(card, /验收前深度 Code Review 已完成/);
+  assert.doesNotMatch(card, /验收前深度 Code Review 已完成/);
   assert.match(card, /✓ npm test 全绿/);
   assert.match(card, /○ 未验证（缺少测试环境）/);
 });

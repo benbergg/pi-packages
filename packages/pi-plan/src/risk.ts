@@ -445,10 +445,6 @@ export function formatAcceptanceCard(p: Plan, scan?: WorkspaceDiffScan, currentF
       `人工审核：设计 ${designCount} 轮 / 计划 ${planCount} 轮${rejected ? `（驳回 ${rejected} 次）` : ""}`,
     );
   }
-  if (p.autoReviewed?.execution) {
-    const roundHint = p.executionReviewRound && p.executionReviewRound > 1 ? `（共 ${p.executionReviewRound} 轮）` : "";
-    reviewParts.push(`验收前深度 Code Review 已完成${roundHint}`);
-  }
   if (p.codeAccepted) {
     reviewParts.push("代码验收已通过（待结项归档）");
   }

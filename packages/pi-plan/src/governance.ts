@@ -8,14 +8,6 @@ export { capabilityGrantSchema, governanceMetricsSchema, formatCapabilityGrant, 
 export interface GovernancePolicy {
   tier: GovernanceTier;
   label: string;
-  /** Max total auto-review rounds across design + plan before skipping directly to human panel. */
-  maxDesignPlanReviews: number;
-  /** Dedicated auto-review quota for major design replans (target="design") so minor edits never starve architecture redesigns. */
-  maxReplanDesignReviews: number;
-  /** Whether mid-execution replan may trigger an additional auto-review (subject to cap). */
-  allowReplanAutoReview: boolean;
-  /** Whether reaching 待验收 triggers an automatic execution Code Review subagent. */
-  allowExecutionAutoReview: boolean;
   /** Replan count threshold that triggers the convergence circuit breaker. */
   maxTotalReplans: number;
   /** Cost warning/circuit-breaker threshold in USD (overridden by grantSpec.maxCostUsd when set). */
@@ -35,23 +27,14 @@ export function resolveGovernancePolicy(p: Pick<Plan, "depth" | "charter" | "gra
   if (level.tier === "L3") {
     return {
       ...level,
-      maxDesignPlanReviews: 4,
-      maxReplanDesignReviews: 2,
-      allowReplanAutoReview: true,
-      allowExecutionAutoReview: true,
       maxTotalReplans: 4,
       budgetWarnUsd: 40,
     };
   }
 
   if (level.tier === "L1") {
-    const isLight = p.depth === "light";
     return {
       ...level,
-      maxDesignPlanReviews: isLight ? 0 : 1,
-      maxReplanDesignReviews: 0,
-      allowReplanAutoReview: false,
-      allowExecutionAutoReview: false,
       maxTotalReplans: 2,
       budgetWarnUsd: 8,
     };
@@ -59,10 +42,6 @@ export function resolveGovernancePolicy(p: Pick<Plan, "depth" | "charter" | "gra
 
   return {
     ...level,
-    maxDesignPlanReviews: 3,
-    maxReplanDesignReviews: 1,
-    allowReplanAutoReview: true,
-    allowExecutionAutoReview: true,
     maxTotalReplans: 3,
     budgetWarnUsd: 20,
   };
@@ -154,7 +133,6 @@ export function checkWriteCapability(
 export interface GovernanceBudgetStatus {
   policy: GovernancePolicy;
   replanCount: number;
-  autoReviewCount: number;
   totalCostUsd: number;
   costLimitUsd: number;
   exceeded: boolean;
@@ -164,18 +142,12 @@ export interface GovernanceBudgetStatus {
 export function evaluateGovernanceBudget(p: Plan): GovernanceBudgetStatus {
   const policy = resolveGovernancePolicy(p);
   const replanCount = p.governance?.replanCount ?? 0;
-  const autoReviewCount =
-    p.governance?.autoReviewCount ??
-    ((p.autoReviewRounds?.design ?? 0) + (p.autoReviewRounds?.plan ?? 0));
   const totalCostUsd = p.governance?.totalCostUsd ?? 0;
   const costLimitUsd = p.grantSpec?.maxCostUsd ?? policy.budgetWarnUsd;
 
   const reasons: string[] = [];
   if (replanCount >= policy.maxTotalReplans) {
     reasons.push(`已重规划 ${replanCount} 次（${policy.label} 阈值 ${policy.maxTotalReplans} 次）`);
-  }
-  if (policy.maxDesignPlanReviews > 0 && autoReviewCount >= policy.maxDesignPlanReviews) {
-    reasons.push(`自动评审已达 ${autoReviewCount}/${policy.maxDesignPlanReviews} 轮上限`);
   }
   if (costLimitUsd > 0 && totalCostUsd >= costLimitUsd) {
     reasons.push(`累计成本 $${totalCostUsd.toFixed(2)} 已达阈值 $${costLimitUsd.toFixed(2)}`);
@@ -184,7 +156,6 @@ export function evaluateGovernanceBudget(p: Plan): GovernanceBudgetStatus {
   return {
     policy,
     replanCount,
-    autoReviewCount,
     totalCostUsd,
     costLimitUsd,
     exceeded: reasons.length > 0,
@@ -274,31 +245,3 @@ export function formatUnstructuredReviewReminder(policy: GovernancePolicy): stri
   }
   return `[治理护栏提示 · ${policy.label}] 评审员未调用 agent_review_verdict 提交结构化裁决，请主控按四分诊（Accept/Defer/Reject/Escalate）独立核实源码后再决定是否修订，严禁采纳 [defense] 防御性扩边界项。`;
 }
-
-export const DEFAULT_COMPACT_THRESHOLD_RATIO = 0.55;
-
-/**
- * Determines whether stage-transition compaction should trigger.
- * - Always requires enough non-summary tail tokens >= keepRecentTokens (so older history exists).
- * - Under production settings (keepRecentTokens >= 1000), also requires totalTokens >= contextWindow * ratio
- *   so fresh sessions do not prematurely compact at 40-50% capacity.
- * - Explicit micro keepRecentTokens (< 1000, e.g. synthetic tests) bypasses the window ratio gate.
- */
-export function shouldStageCompact(input: {
-  totalTokens: number;
-  nonSummaryTailTokens: number;
-  keepRecentTokens: number;
-  contextWindow?: number;
-  thresholdRatio?: number;
-}): boolean {
-  const { totalTokens, nonSummaryTailTokens, keepRecentTokens, contextWindow, thresholdRatio } = input;
-  if (nonSummaryTailTokens < keepRecentTokens) return false;
-  if (keepRecentTokens < 1000) return true;
-  const ratio =
-    typeof thresholdRatio === "number" && thresholdRatio > 0 && thresholdRatio <= 1
-      ? thresholdRatio
-      : DEFAULT_COMPACT_THRESHOLD_RATIO;
-  const windowTokens = typeof contextWindow === "number" && contextWindow > 0 ? contextWindow : 200_000;
-  return totalTokens >= Math.floor(windowTokens * ratio);
-}
-

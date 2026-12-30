@@ -44,13 +44,6 @@ export interface DeepReviewGrant {
   baseDesignVersion?: number;
 }
 
-export interface StageHandoff {
-  plan: Plan;
-  stage: "编写计划" | "开始实施";
-  message: string;
-  running: boolean;
-}
-
 export interface PendingSessionSwitch {
   planId: string;
   kickoff?: string;
@@ -62,7 +55,6 @@ export class PlanSessionState {
   researchGrant?: ResearchGrant;
   advisoryGrant?: AdvisoryGrant;
   deepReviewGrant?: DeepReviewGrant;
-  handoff?: StageHandoff;
   pendingSessionSwitch?: PendingSessionSwitch;
 
   executing = false;
@@ -136,7 +128,6 @@ export class PlanSessionState {
 
   private clearFocus(): void {
     this.current = undefined;
-    this.handoff = undefined;
     this.pendingSessionSwitch = undefined;
     this.revokeExecution();
     this.researchGrant = undefined;

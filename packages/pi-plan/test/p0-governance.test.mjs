@@ -131,12 +131,9 @@ test("P0-1: resolveGovernancePolicy classifies L1 (PoC/light), L2 (standard), an
   const poc = create("视觉定位 PoC", "/tmp/demo", "local");
   poc.charter = { mode: "poc" };
   assert.equal(resolveGovernancePolicy(poc).tier, "L1");
-  assert.equal(resolveGovernancePolicy(poc).maxDesignPlanReviews, 1);
-  assert.equal(resolveGovernancePolicy(poc).allowReplanAutoReview, false);
 
   const std = create("常规功能开发", "/tmp/demo", "local");
   assert.equal(resolveGovernancePolicy(std).tier, "L2");
-  assert.equal(resolveGovernancePolicy(std).maxDesignPlanReviews, 3);
 
   const sensitive = create("支付权限改造", "/tmp/demo", "local");
   sensitive.grantSpec = { writeGlobs: ["packages/auth/**"] };
@@ -265,7 +262,7 @@ test("P0 end-to-end: CapabilityGrant deterministically enforces writeGlobs/forbi
   assert.match(byId.get("b_no")?.result.content[0].text ?? "", /未允许执行 Bash/);
 });
 
-test("P0 end-to-end: L1 PoC caps total auto-reviews at 1 and replan circuit breaker prevents infinite loops", async (t) => {
+test("L1 PoC 历史评审次数不影响人工批准，保留重议熔断", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("PoC 评审上限与熔断测试", f.cwd, "local");
   p.charter = { mode: "poc" };
@@ -283,7 +280,6 @@ test("P0 end-to-end: L1 PoC caps total auto-reviews at 1 and replan circuit brea
 
   await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
 
-  // 1. Because autoReviewCount is already 1 (L1 cap = 1), propose must skip auto-review and go straight to human panel
   f.answers.push("确认计划并执行");
   mockTurns(f.session, [
     {
@@ -301,7 +297,7 @@ test("P0 end-to-end: L1 PoC caps total auto-reviews at 1 and replan circuit brea
   await f.session.prompt("提交计划");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
-  assert.equal(f.panels.length, 1, "L1 PoC at 1 auto-review must skip second auto-review");
+  assert.equal(f.panels.length, 1);
   assert.match(f.panels[0], /实施计划评审/);
   assert.equal(load(p.id).status, "executing");
 

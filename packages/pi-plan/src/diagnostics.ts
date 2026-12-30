@@ -4,7 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { list, phase, root, statusLabels, type Plan } from "./state.ts";
 
 const version: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
-type Event = "compact" | "command" | "focus" | "restore" | "state" | "authorization" | "interaction" | "tool" | "wiki" | "blocked" | "warp";
+type Event = "command" | "focus" | "restore" | "state" | "authorization" | "interaction" | "tool" | "wiki" | "blocked" | "warp";
 export interface LogMetrics {
   durationMs?: number;
   totalTokens?: number;
@@ -155,11 +155,9 @@ export function recentReport(errorsOnly: boolean, now = new Date()) {
   const failures = rows.filter(r => r.result === "error");
   const blocked = rows.filter(r => r.event === "blocked");
   const tools = rows.filter(r => r.event === "tool");
-  const compact = rows.filter(r => r.event === "compact");
   return ["最近 7 个自然日 · 本机日志（错误返回不等于缺陷）",
     !errorsOnly && `${new Set(rows.map(r => r.session)).size} 个会话 · plan_* 工具结果 ${tools.length} · 授权 ${rows.filter(r => r.event === "authorization" && r.result === "ok").length} 次`,
     !errorsOnly && counts(rows.filter(r => r.event === "state").map(r => `${r.action} → ${r.status}`)),
-    !errorsOnly && compact.length > 0 && `阶段压缩 · ${counts(compact.map(r => r.action))}\n成功 ${compact.filter(r => r.result === "ok").length}，跳过 ${compact.filter(r => r.result === "skip").length}，取消 ${compact.filter(r => r.result === "cancel").length}，失败 ${compact.filter(r => r.result === "error").length}`,
     `错误事件 ${failures.length}，策略拦截 ${blocked.length}`,
     counts([...failures, ...blocked].map(r => `${r.action} · ${r.reason ?? r.result}`))].filter(Boolean).join("\n");
 }

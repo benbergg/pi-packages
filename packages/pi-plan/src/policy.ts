@@ -193,7 +193,7 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
     return [
       ...header,
       p.codeAccepted ? "代码已通过验收，暂未归档。仅按已有授权完成约定收尾，不主动重复验收；用户要求结项时再调用 plan_record accept。" :
-      "作为交付负责人，对照原验收条件、立项成功指标/止损线（如有）和每项证据，区分实际通过、部分验证与未验证。缺证据不宣称完成，不代用户验收。先处理已触发的评审及其意见，再核对证据差异：相关项补验，无关项用 verify(reuse) 逐项说明依据。证据齐全且无待处理项时用 plan_record accept 发起验收（仅在选择归档后处理目标冲突，并由用户确认最终动作；前沿/预研任务一并传入 verdict=adopt|iterate|defer|drop 与 verdictNote 沉淀最终采纳结论），不要要求用户输入 /plan done；验收前 Code Review（自动或手动 /plan review）发现问题时，若当前仍保留执行授权，直接按原执行范围补修并复验，无需重写实施计划；若当前已无执行授权，直接调用 plan_record(action: \"request_execution\", scope: ...) 请用户核对范围并恢复执行模式（或在 accept 弹窗中选择回到执行模式补充验证）。",
+      "作为交付负责人，对照原验收条件、立项成功指标/止损线（如有）和每项证据，区分实际通过、部分验证与未验证。缺证据不宣称完成，不代用户验收。先处理已触发的评审及其意见，再核对证据差异：相关项补验，无关项用 verify(reuse) 逐项说明依据。证据齐全且无待处理项时用 plan_record accept 发起验收（仅在选择归档后处理目标冲突，并由用户确认最终动作；前沿/预研任务一并传入 verdict=adopt|iterate|defer|drop 与 verdictNote 沉淀最终采纳结论），不要要求用户输入 /plan done；验收前 Code Review（/plan review）发现问题时，若当前仍保留执行授权，直接按原执行范围补修并复验，无需重写实施计划；若当前已无执行授权，直接调用 plan_record(action: \"request_execution\", scope: ...) 请用户核对范围并恢复执行模式（或在 accept 弹窗中选择回到执行模式补充验证）。",
       commonPersistence,
       delivery,
     ].join("\n");

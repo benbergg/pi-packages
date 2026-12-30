@@ -228,7 +228,7 @@ test("replan(target=patch): keeps execution grant, preserves passed milestones, 
   assert.equal(isPlanStale(saved), false, "patch design sync must not falsely mark plan stale");
 });
 
-test("replan(target=design): dedicated replanDesignReviewCount triggers auto-review even when initial pool is exhausted, allows agent_send, skips overwrite confirm, and flags stale verdicts", async (t) => {
+test("设计重议后显式派审可发送增量变更，并标记旧版本裁决", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("按公司每轮合并发信架构重构", f.cwd, "local");
   p.status = "executing";
@@ -243,7 +243,7 @@ test("replan(target=design): dedicated replanDesignReviewCount triggers auto-rev
   await localDocument(p, "plan", "# 实施计划\n\n## 1. 里程碑\n\n- M1：同步合并与发信\n");
   save(p);
   await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
-
+  f.answers.push("深度源码评审（Warp 只读成员）");
   mockTurns(f.session, [
     {
       content: [
@@ -306,8 +306,7 @@ test("replan(target=design): dedicated replanDesignReviewCount triggers auto-rev
   assert.equal(byId.get("save_v2")?.isError, false);
   assert.match(
     byId.get("save_v2")?.result.content[0].text ?? "",
-    /自动深度源码评审/,
-    "major design replan must still trigger auto-review via dedicated replanDesignReviewCount even when autoReviewCount=3",
+    /用户已授权.*深度源码评审/,
   );
   // agent_send should not be blocked by pi-plan read-only guard (it may fail in pi-warp because no live 'reviewer' member exists, which is NOT a '规划只读' block)
   const sendText = byId.get("send_rev")?.result.content[0].text ?? "";
@@ -339,6 +338,6 @@ test("replan(target=design): dedicated replanDesignReviewCount triggers auto-rev
   assert.equal(verdictMsg.details?.stale, true);
 
   const saved = load(p.id);
-  assert.equal(saved.governance?.replanDesignReviewCount, 1);
+  assert.equal(saved.governance?.replanDesignReviewCount, undefined);
   assert.equal(saved.designVersion, 3);
 });

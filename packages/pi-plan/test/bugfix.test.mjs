@@ -129,8 +129,6 @@ test("bugfix workflow defaults to L1 轻量修复, concise policy, and escalates
   const gov = resolveGovernancePolicy(p);
   assert.equal(gov.tier, "L1");
   assert.equal(gov.label, "L1 轻量修复");
-  assert.equal(gov.maxDesignPlanReviews, 0);
-  assert.equal(gov.allowExecutionAutoReview, false);
   assert.match(summary(p), /Bugfix · 轻量 · L1 轻量修复/);
 
   const prompt = instructions(p, false);

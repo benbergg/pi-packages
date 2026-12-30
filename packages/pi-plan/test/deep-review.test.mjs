@@ -179,6 +179,14 @@ function mockTurns(session, turns) {
   };
 }
 
+async function manualReview(f) {
+  f.answers.push("深度源码评审（Warp 只读成员）");
+  mockTurns(f.session, []);
+  await f.session.prompt("/plan review");
+  await new Promise(r => setImmediate(r));
+  await f.session.waitForIdle();
+}
+
 test("deep review option hidden without pi-warp and gated strictly to shared read-only with pi-warp", async (t) => {
   // 1. Without pi-warp: option should not appear in /plan review
   const noWarp = await setupSession(t, { withWarp: false });
@@ -189,7 +197,7 @@ test("deep review option hidden without pi-warp and gated strictly to shared rea
   noWarp.answers.push(undefined); // cancel /plan review menu
   await noWarp.session.prompt(`/plan resume ${p1.id.slice(0, 8)}`);
   await noWarp.session.prompt("/plan review");
-  assert.doesNotMatch(noWarp.panels.at(-1) ?? "", /深度源码评审/);
+  assert.doesNotMatch(noWarp.panels.at(-1) ?? "", /深度源码评审|当前会话自审/);
 
   // 2. With pi-warp: configure gpt-6.2-sol via /plan settings, then trigger deep review and verify gates
   const withWarp = await setupSession(t, { withWarp: true });
@@ -234,42 +242,26 @@ test("deep review option hidden without pi-warp and gated strictly to shared rea
   assert.match(writeErr.result.content[0].text, /规划只读/);
 });
 
-test("3-stage auto-review pipeline: design -> plan -> execution auto-triggers once per round and respects settings/lightweight", async (t) => {
+test("启用 Warp 时设计与计划首次提交即人工审核，验证不自动派审", async (t) => {
   const f = await setupSession(t, { withWarp: true });
 
-  // 1. Design stage: first request_design triggers auto-review; second goes directly to human review panel
-  const p = create("全自动三阶段评审流水线", f.cwd, "local");
+  const p = create("三阶段人工确认", f.cwd, "local");
   p.status = "design_pending";
   p.documents.design = join(f.cwd, "design.md");
   writeFileSync(p.documents.design, "# Design\n");
   save(p);
   await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
 
-  mockTurns(f.session, [
-    { content: [{ type: "toolCall", id: "d1", name: "plan_record", arguments: { action: "request_design", scope: "核心方案" } }] },
-    { content: [{ type: "text", text: "auto review triggered" }] },
-  ]);
-  await f.session.prompt("提交技术方案");
-  await new Promise((r) => setImmediate(r));
-  await f.session.waitForIdle();
-  assert.equal(f.panels.length, 0, "first request_design should trigger auto-review instead of human panel");
-  const d1Res = f.toolResults.find((r) => r.tool === "plan_record");
-  assert.match(d1Res.result.content[0].text, /自动深度源码评审（技术方案）/);
-  assert.match(d1Res.result.content[0].text, /方案 A/);
-
-  // Second request_design goes straight to human panel (no loop)
-  f.toolResults.length = 0;
   f.answers.push("确认方案并编写实施计划");
   mockTurns(f.session, [
     { content: [{ type: "toolCall", id: "d2", name: "plan_record", arguments: { action: "request_design", scope: "核心方案" } }] },
     { content: [{ type: "text", text: "design approved" }] },
   ]);
-  await f.session.prompt("完成自动评审后提审");
+  await f.session.prompt("提交设计");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
-  assert.equal(f.panels.length, 1, "second request_design should open human approval panel");
+  assert.equal(f.panels.length, 1);
 
-  // 2. Plan stage: first propose triggers auto-review; second opens human review panel
   const planContent = [
     "# 实施计划",
     "## 1. 前置核对与非目标红线",
@@ -287,6 +279,7 @@ test("3-stage auto-review pipeline: design -> plan -> execution auto-triggers on
     "```",
   ].join("\n");
   f.toolResults.length = 0;
+  f.answers.push("确认计划并执行");
   mockTurns(f.session, [
     {
       content: [
@@ -295,28 +288,14 @@ test("3-stage auto-review pipeline: design -> plan -> execution auto-triggers on
         { type: "toolCall", id: "p1", name: "plan_record", arguments: { action: "propose", milestones: ["完成核心实现"], scope: "修改 src/a.ts 并运行单测" } },
       ],
     },
-    { content: [{ type: "text", text: "plan auto review triggered" }] },
+    { content: [{ type: "text", text: "executing" }] },
   ]);
   await f.session.prompt("保存并提交计划");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
-  assert.equal(f.panels.length, 1, "first propose should trigger auto-review instead of human panel");
-  const p1Res = f.toolResults.filter((r) => r.tool === "plan_record").at(-1);
-  assert.match(p1Res.result.content[0].text, /自动深度源码评审（实施计划）/);
+  assert.equal(f.panels.length, 2);
+  assert.equal(load(p.id).status, "executing");
 
-  // Second propose opens human review panel -> approve & execute
-  f.toolResults.length = 0;
-  f.answers.push("确认计划并执行");
-  mockTurns(f.session, [
-    { content: [{ type: "toolCall", id: "p2", name: "plan_record", arguments: { action: "propose", milestones: ["完成核心实现"], scope: "修改 src/a.ts 并运行单测" } }] },
-    { content: [{ type: "text", text: "executing" }] },
-  ]);
-  await f.session.prompt("自动评审后重新提审计划");
-  await new Promise((r) => setImmediate(r));
-  await f.session.waitForIdle();
-  assert.equal(f.panels.length, 2, "second propose should open human review panel");
-
-  // 3. Execution stage: verify completing all milestones auto-triggers execution Code Review immediately (no need to wait for accept)
   f.toolResults.length = 0;
   mockTurns(f.session, [
     {
@@ -324,55 +303,35 @@ test("3-stage auto-review pipeline: design -> plan -> execution auto-triggers on
         { type: "toolCall", id: "v1", name: "plan_record", arguments: { action: "verify", index: 1, evidence: "node --test passed" } },
       ],
     },
-    { content: [{ type: "text", text: "execution code review triggered" }] },
+    { content: [{ type: "text", text: "verified" }] },
   ]);
   await f.session.prompt("完成验证");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
-  assert.equal(f.panels.length, 2, "verify completing all milestones should trigger execution auto Code Review instead of human accept panel");
+  assert.equal(f.panels.length, 2);
   const v1Res = f.toolResults.filter((r) => r.tool === "plan_record").at(-1);
-  assert.match(v1Res.result.content[0].text, /自动深度源码评审（实施结果（验收前 Code Review））/);
-  assert.match(v1Res.result.content[0].text, /当前主控仍保留原执行授权/);
+  assert.doesNotMatch(v1Res.result.content[0].text, /agent_spawn|自动深度源码评审/);
+  assert.equal(load(p.id).autoReviewed, undefined);
+  assert.equal(load(p.id).autoReviewRounds, undefined);
+  assert.equal(load(p.id).status, "acceptance_pending");
 
-  // Second accept opens human acceptance panel — and before that, execution write + re-verify remain permitted for review fixes
   f.toolResults.length = 0;
   f.answers.push("验收并结项并应用以上变更");
   mockTurns(f.session, [
     {
       content: [
         { type: "toolCall", id: "fix1", name: "write", arguments: { path: "fix-after-review.txt", content: "fixed" } },
-        { type: "toolCall", id: "v2", name: "plan_record", arguments: { action: "verify", index: 1, evidence: "node --test passed after review fix" } },
         { type: "toolCall", id: "a2", name: "plan_record", arguments: { action: "accept" } },
       ],
     },
     { content: [{ type: "text", text: "accepted" }] },
   ]);
-  await f.session.prompt("自动 Code Review 后原地补修并复验，再发起人工验收");
+  await f.session.prompt("验证通过后写入应被拒绝，再发起人工验收");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
-  assert.equal(f.toolResults.find((r) => r.tool === "write")?.isError, false, "write must remain allowed during execution auto-review fix window");
-  assert.equal(f.toolResults.find((r) => r.tool === "plan_record")?.isError, false, "verify must remain allowed during execution auto-review fix window");
-  assert.equal(f.panels.length, 3, "second accept should open human acceptance panel");
+  assert.equal(f.toolResults.find(r => r.tool === "write").isError, true);
+  assert.equal(f.panels.length, 3);
 
-  // 4. Turning off autoReview via /plan settings skips auto-review
-  const pLight = create("关闭自动评审测试", f.cwd, "local");
-  pLight.status = "design_pending";
-  pLight.documents.design = join(f.cwd, "design2.md");
-  writeFileSync(pLight.documents.design, "# Design 2\n");
-  save(pLight);
-  f.answers.push("阶段自动评审：开启（Warp 只读成员）", "关闭阶段自动评审");
-  await f.session.prompt("/plan settings");
-  await f.session.prompt(`/plan resume ${pLight.id.slice(0, 8)}`);
-  f.panels.length = 0;
-  f.answers.push("暂不继续");
-  mockTurns(f.session, [
-    { content: [{ type: "toolCall", id: "d3", name: "plan_record", arguments: { action: "request_design", scope: "跳过自动评审" } }] },
-    { content: [{ type: "text", text: "ok" }] },
-  ]);
-  await f.session.prompt("直接人工评审");
-  await new Promise((r) => setImmediate(r));
-  await f.session.waitForIdle();
-  assert.equal(f.panels.length, 1, "turning off autoReview should go directly to human panel");
 });
 
 test("/plan settings review model dropdown prefers scoped-models (enabledModels)", async (t) => {
@@ -464,7 +423,6 @@ test("验收前 Code Review 补修闭环：checkpoint 不清零执行权、手�
   assert.equal(load(p.id).status, "acceptance_pending");
 
   // 2. 用户手动触发 /plan review -> 深度源码评审（execution）
-  // 应同步标记 autoReviewed.execution = true，且保留执行权；随后 checkpoint 不得清零 executing
   f.toolResults.length = 0;
   f.panels.length = 0;
   f.answers.push("深度源码评审（Warp 只读成员）");
@@ -482,7 +440,7 @@ test("验收前 Code Review 补修闭环：checkpoint 不清零执行权、手�
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
 
-  assert.equal(load(p.id).autoReviewed?.execution, true, "manual /plan review should set autoReviewed.execution");
+  assert.equal(load(p.id).autoReviewed, undefined);
   const writeRes = f.toolResults.find((r) => r.tool === "write");
   assert.equal(writeRes?.isError, false, `write should succeed after checkpoint in 待验收 review fix window: ${JSON.stringify(writeRes)}`);
   const verifyRes = f.toolResults.filter((r) => r.tool === "plan_record").at(-1);
@@ -569,8 +527,8 @@ test("方案 B：design 允许 intent=revise、驳回后 ask 提示清理冲突�
   // 1. buildDeepReviewDispatchPrompt 包含无阻断通过不改稿提示
   const sample = create("提示词校验", "/tmp/demo", "local");
   sample.documents.design = "/tmp/demo/design.md";
-  const autoPrompt = buildDeepReviewDispatchPrompt(sample, "design", undefined, { autoMode: true });
-  assert.match(autoPrompt, /若评审结论为「通过」且无阻断级问题，原则上不因非阻断建议反复改稿/);
+  const dispatch = buildDeepReviewDispatchPrompt(sample, "design");
+  assert.match(dispatch, /按用户指示修订文档或继续确认流程/);
 
   // 2. design 已有正文时传入 intent: "revise" 不再报错，且驳回后 ask 附带冲突决策清理提示
   const f = await setupSession(t, { withWarp: false });
@@ -617,7 +575,7 @@ test("方案 B：design 允许 intent=revise、驳回后 ask 提示清理冲突�
   assert.match(readFileSync(p.documents.design, "utf8"), /修订后方案/);
 });
 
-test("三项交付：先派审，补修后先核对旧证据，显式沿用后仅增量复审一次", async (t) => {
+test("三项交付：手动评审后原地补修、显式沿用，验收不再自动派审", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   execFileSync("git", ["init", "-q"], { cwd: f.cwd });
   const p = create("分项交付", f.cwd, "local");
@@ -642,9 +600,9 @@ test("三项交付：先派审，补修后先核对旧证据，显式沿用后�
   await run({ action: "verify", results: [1, 2].map(index => ({ index, evidence: "通过" })) });
   writeFileSync(join(f.cwd, "app.ts"), "v1.1");
   const first = await run({ action: "verify", index: 3, evidence: "测量通过" });
-  assert.match(first, /自动深度源码评审/);
-  assert.doesNotMatch(first.split("已触发阶段")[0], /accept/);
-  assert.match(load(p.id).next, /评审.*输入、选靶.*verify\(reuse\)/);
+  assert.doesNotMatch(first, /自动深度源码评审/);
+  assert.match(load(p.id).next, /输入、选靶.*verify\(reuse\)/);
+  await manualReview(f);
   writeFileSync(join(f.cwd, "app.ts"), "v2");
   const fixed = await run({ action: "verify", affected: ["测量"], index: 3, evidence: "补修通过" });
   assert.match(fixed, /输入、选靶.*verify\(reuse\)/);
@@ -654,8 +612,7 @@ test("三项交付：先派审，补修后先核对旧证据，显式沿用后�
   assert.ok(fixed.includes(restored.next));
   assert.equal(restored.milestones[0].reuse, undefined);
   assert.match(await run({ action: "verify", reuse: [1, 2].map(index => ({ index, reason: "仅测量脚本变更" })) }), /plan_record accept/);
-  assert.match(await run({ action: "accept" }), /补修增量复审/);
-  assert.equal(load(p.id).executionReviewRound, 2);
+  assert.equal(load(p.id).executionReviewRound, 1);
   f.panels.length = 0;
   f.answers.push("提出修改意见并补修");
   f.inputs.push("核对公共依赖");
@@ -663,7 +620,7 @@ test("三项交付：先派审，补修后先核对旧证据，显式沿用后�
   assert.equal(f.panels.length, 1);
 });
 
-test("验收增强：代码变更触发增量复审、未变更不重审；支持提出修改意见原地补修与仅通过代码验收", async (t) => {
+test("显式增量复审、证据失效、反馈补修与仅代码验收", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   const git = (args) => execFileSync("git", args, { cwd: f.cwd, stdio: "ignore" });
   git(["init"]);
@@ -695,10 +652,11 @@ test("验收增强：代码变更触发增量复审、未变更不重审；支�
   await f.session.prompt("执行并完成验证");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
-  assert.match(f.toolResults.at(-1).result.content[0].text, /自动深度源码评审（实施结果（验收前 Code Review））/);
+  assert.doesNotMatch(f.toolResults.at(-1).result.content[0].text, /自动深度源码评审/);
+  await manualReview(f);
   assert.equal(load(p.id).executionReviewRound, 1);
 
-  // 2. 补修代码后再次 accept -> 检测到 diff 指纹变化，自动触发增量复审（第 2 轮）
+  // 修改后旧证据失效，复验后主动发起增量评审。
   f.toolResults.length = 0;
   mockTurns(f.session, [
     {
@@ -706,7 +664,6 @@ test("验收增强：代码变更触发增量复审、未变更不重审；支�
         { type: "toolCall", id: "w2", name: "write", arguments: { path: "app.ts", content: "export const v = 3;\n" } },
         { type: 'toolCall', id: 'stale', name: 'plan_record', arguments: {action:'accept'} },
         { type: 'toolCall', id: 'check-v3', name: 'plan_record', arguments: {action:'verify',index:1,evidence:'回读 v=3'} },
-        { type: "toolCall", id: "a2", name: "plan_record", arguments: { action: "accept" } },
       ],
     },
     { content: [{ type: "text", text: "incremental review" }] },
@@ -715,8 +672,9 @@ test("验收增强：代码变更触发增量复审、未变更不重审；支�
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
   assert.match(f.toolResults[1].result.content[0].text, /验证后代码已变/);
-  assert.match(f.toolResults.at(-1).result.content[0].text, /补修增量复审/);
+  await manualReview(f);
   assert.equal(load(p.id).executionReviewRound, 2);
+  assert.match(JSON.stringify(f.session.messages), /补修增量复审/);
 
   // 3. 增量复审无改动后 accept -> 直接进入人工验收面板，选择「提出修改意见并补修」原地回执行态
   f.toolResults.length = 0;
@@ -740,16 +698,6 @@ test("验收增强：代码变更触发增量复审、未变更不重审；支�
   assert.equal(f.toolResults[1].isError, false, "write must succeed after human feedback without replan");
   assert.equal(load(p.id).status, "acceptance_pending");
 
-  // 4. 修改 v=4 后再次 accept 触发第 3 轮增量复审；复审后无改动 accept -> 选择「通过代码验收（暂不归档）」
-  f.toolResults.length = 0;
-  mockTurns(f.session, [
-    { content: [{ type: "toolCall", id: "a4", name: "plan_record", arguments: { action: "accept" } }] },
-    { content: [{ type: "text", text: "round 3 incremental review" }] },
-  ]);
-  await f.session.prompt("触发第 3 轮增量复审");
-  await new Promise((r) => setImmediate(r));
-  await f.session.waitForIdle();
-  assert.equal(load(p.id).executionReviewRound, 3);
 
   f.toolResults.length = 0;
   f.panels.length = 0;
@@ -777,7 +725,6 @@ test("防回归：/plan done 不提前锁死已完成态、终态提示不误导
 
   // 2. 手动执行期深度评审在保留执行权时明确禁止宣称只读态
   const manualPrompt = buildDeepReviewDispatchPrompt(donePlan, "execution", undefined, {
-    autoMode: false,
     hasExecutionGrant: true,
   });
   assert.match(manualPrompt, /当前主控仍保留原执行授权/);
@@ -844,7 +791,7 @@ test("防回归：/plan done 不提前锁死已完成态、终态提示不误导
   assert.equal(f.toolResults[1].isError, false, JSON.stringify(f.toolResults[1]));
 });
 
-test("request_design 精确区分未决问题与缺文档报错，且 replan 自动复审注入局部修订聚焦护栏", async (t) => {
+test("request_design 区分未决与缺文档，显式复审聚焦重议内容", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("局部修订复审与精准报错测试", f.cwd, "local");
   p.status = "planning";
@@ -885,6 +832,7 @@ test("request_design 精确区分未决问题与缺文档报错，且 replan 自
   await f.session.prompt(`/plan resume ${p2.id.slice(0, 8)}`);
 
   f.toolResults.length = 0;
+  f.answers.push("深度源码评审（Warp 只读成员）");
   mockTurns(f.session, [
     {
       content: [
@@ -905,7 +853,7 @@ test("request_design 精确区分未决问题与缺文档报错，且 replan 自
   assert.match(proposeRes.result.content[0].text, /局部修订复审聚焦.*仅修订 Step 1 指针释放探针验证方法/);
 });
 
-test("PoC 预研模式注入防膨胀护栏，且执行期多次 replan 达到自动评审上限后直达人工面板", async (t) => {
+test("PoC 预研防膨胀和旧评审标记兼容", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("PoC 防膨胀与自动评审熔断测试", f.cwd, "local");
   p.charter = { mode: "poc" };
@@ -926,10 +874,9 @@ test("PoC 预研模式注入防膨胀护栏，且执行期多次 replan 达到�
   const brief = buildDeepReviewBrief(p, "design", { replanFocus: "切换至共享浏览器" });
   assert.match(brief, /PoC 预研防膨胀护栏/);
   assert.match(brief, /严禁以生产级安全加固/);
-  const dispatch = buildDeepReviewDispatchPrompt(p, "design", undefined, { autoMode: true, replanFocus: "切换至共享浏览器" });
+  const dispatch = buildDeepReviewDispatchPrompt(p, "design", undefined, { replanFocus: "切换至共享浏览器" });
   assert.match(dispatch, /PoC 防膨胀守则/);
 
-  // 2. 验证执行期已达 2 轮自动评审上限时，再次 replan(target=plan) + propose 跳过自动外部评审，直达人工审核面板
   await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
   f.answers.push("确认计划并执行");
   f.toolResults.length = 0;
@@ -949,7 +896,7 @@ test("PoC 预研模式注入防膨胀护栏，且执行期多次 replan 达到�
   await f.session.waitForIdle();
 
   assert.equal(f.toolResults.at(-1).isError, false, JSON.stringify(f.toolResults.at(-1)));
-  assert.equal(f.panels.length, 1, "repeated mid-execution replan beyond cap should go directly to human panel");
+  assert.equal(f.panels.length, 1);
   assert.match(f.panels[0], /实施计划评审/);
   assert.equal(load(p.id).status, "executing");
 });

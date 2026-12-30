@@ -174,7 +174,6 @@ export function buildDeepReviewDispatchPrompt(
   stage: DeepReviewStage,
   config?: DeepReviewModelConfig,
   options?: {
-    autoMode?: boolean;
     incremental?: boolean;
     hasExecutionGrant?: boolean;
     replanFocus?: string;
@@ -202,35 +201,15 @@ export function buildDeepReviewDispatchPrompt(
   if (config?.model) spawnArgs.push(`model: ${JSON.stringify(config.model)}`);
   if (config?.thinking) spawnArgs.push(`thinking: ${JSON.stringify(config.thinking)}`);
 
-  const nextGate =
-    stage === "design"
-      ? "调用 `plan_record(action: \"request_design\", scope: ...)` 进入人工审核面板"
-      : stage === "plan"
-        ? "调用 `plan_record(action: \"propose\", ...)` 进入人工审核面板"
-        : "核对验证证据。若有基线差异，相关项补验、无关项用 verify(reuse) 说明依据；核对完成后调用 `plan_record(action: \"accept\")` 发起验收";
-
   const hasExecGrant = Boolean(options?.hasExecutionGrant);
-  const closingRule = options?.autoMode
-    ? [
-        "5. **自动收敛并衔接人工评审（方案 A）**：",
-        "   - 若存在 **Escalate（升级问人）**：**停止自动推进**，立即调用 `plan_record ask` 请用户拍板；",
-        stage === "execution"
-          ? hasExecGrant
-            ? "   - 否则若存在 **Accept（采纳修改）**：当前主控仍保留原执行授权（仅评审员为只读，请勿宣称当前处于只读态），请直接按最小修法原地修复代码并复验（严禁修改 Defer/Reject 项，无需重新申请执行或重写实施计划）；若评审结论为「通过」且无阻断级问题，不因非阻断建议反复改稿；"
-            : "   - 否则若存在 **Accept（采纳修改）**：当前处于只读态，先说明必改项并调用 `plan_record request_execution` 请用户核对范围并恢复执行模式后再补修（无需重写实施计划）；"
-          : "   - 否则若存在 **Accept（采纳修改）**：直接按**最小修法**修订对应文档（严禁修改 Defer/Reject 项，不得扩大需求边界）；若评审结论为「通过」且无阻断级问题，原则上不因非阻断建议反复改稿，直接推进人工审核面板；",
-        `   - 必改项处理完毕（或无 Accept 项）后，直接${nextGate}。`,
-      ].join("\n")
-    : stage === "execution"
+  const closingRule = stage === "execution"
       ? hasExecGrant
         ? "5. **收口动作**：若有 `Escalate` 先请用户拍板；当前主控仍保留原执行授权（仅评审员为只读，**请勿宣称当前处于只读态**）。展示完裁决表后，若用户指示按 Accept 项补修，直接按原执行范围原地补修并复验（无需重写实施计划或重新申请执行）；若无阻断项且已核对证据差异，可提示用户验收或调用 `plan_record accept`（支持「通过代码验收（暂不归档）」以便后续提交/推送），未核实前不直接改代码。"
         : "5. **收口动作**：若有 `Escalate` 先请用户拍板；展示完裁决表后，当前会话为只读态，若用户指示按 Accept 项补修，请用 `plan_record request_execution` 申请恢复执行模式后再原地补修（无需重写实施计划），未核实前不直接改代码。"
       : "5. **收口动作**：若有 `Escalate` 先请用户拍板；展示完裁决表后，按用户指示修订文档或继续确认流程，未核实前不直接改稿。";
 
   return [
-    options?.autoMode
-      ? `已触发阶段**自动深度源码评审（${stageLabel}）**（流程：自动评审 → 核实裁决 → 人工评审）。请按以下闭环执行，严禁被评审推着扩大需求边界：`
-      : `用户已授权对当前${stageLabel}发起**深度源码评审（Warp 只读成员）**。请按以下闭环执行，本轮不擅自确认方案/计划，也不擅自扩大需求边界：`,
+    `用户已授权对当前${stageLabel}发起**深度源码评审（Warp 只读成员）**。请按以下闭环执行，本轮不擅自确认方案/计划，也不擅自扩大需求边界：`,
     ...(replanFocus ? ["", `> **局部修订复审聚焦**：${replanFocus}`] : []),
     "",
     `1. **派发只读评审员**：立即调用 \`agent_spawn\`（${spawnArgs.join("，")}${effectiveLaunchMode === "split" ? "；若 Warp Local Control 不可用，运行时将自动降级为 `headless` 后台运行" : "；后台静默运行不抢焦点，如需实时查看可用 `agent_attach`"}）。权威评审任务包已由 \`pi-plan\` 缓存并在派发时自动注入成员上下文，\`task\` 仅需传 1–2 句聚焦提示。Warp Pi 默认加载全局规则，除非明确禁用或缺失，不要求重读 AGENTS.md；发出后等待自动回报，勿轮询。${isIncremental || replanFocus ? "若已有空闲的 `reviewer` 成员存活，优先用 `agent_assign` 仅投递本次修订 Diff 以免冷启动重复读仓。" : ""}`,

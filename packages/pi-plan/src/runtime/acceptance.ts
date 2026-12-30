@@ -70,19 +70,17 @@ interface AcceptanceRuntime extends TaskRuntime {
   chooseExecution: ReturnType<typeof createApproval>["chooseExecution"];
   focus(ctx: ExtensionContext, plan: Plan): void;
   finish(ctx: ExtensionContext, plan: Plan): void;
-  shouldAutoReview(p: Plan, stage: "execution", cwd: string): boolean;
-  triggerAutoReview(ctx: ExtensionContext, p: Plan, stage: "execution"): string;
 }
 
 export function createAcceptance(runtime: AcceptanceRuntime) {
-  const { pi, session, get, update, display, choices, authorize, focus, finish, shouldAutoReview, triggerAutoReview } = runtime;
+  const { pi, session, get, update, display, choices, authorize, focus, finish } = runtime;
   const { choose } = choices;
 
-  async function reconfirmExecution(ctx: ExtensionContext, plan: Plan, message: string) {
+  async function reconfirmExecution(ctx: ExtensionContext, plan: Plan) {
     const candidate = executionCandidate(plan);
     const choice = await runtime.chooseExecution(ctx, plan, candidate, executionTitle(plan, ctx.cwd, candidate), ["确认并执行", "暂不执行"], "确认并执行");
     if (choice !== "确认并执行") return false;
-    authorize(ctx, "dialog", message, candidate);
+    authorize(ctx, "dialog", candidate);
     return true;
   }
 
@@ -116,9 +114,6 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
     const currentFp = researchOnly ? undefined : computeWorkspaceDiffFingerprint(ctx.cwd);
     const stale = findStaleVerifiedMilestones(p, currentFp);
     if (stale.length) throw new Error(`验证后代码已变：${stale.join('、')}。请补验，或 verify(reuse) 说明无关依据`);
-    if (!researchOnly && shouldAutoReview(p, "execution", ctx.cwd)) {
-      return output(triggerAutoReview(ctx, p, "execution"));
-    }
     if (!ctx.hasUI) return output("请在回复中确认验收并结项");
     const finalOption = gaps.length ? "接受以上遗留并结项（不计为通过）" : "验收并结项并应用以上变更";
     const iterateOption = "验收归档并开启下一轮迭代规划";
@@ -255,7 +250,7 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
       }
       update(ctx, next, "acceptance_rejected");
       if (next.scope && !reviewOnly(next.scope)) {
-        if (await reconfirmExecution(ctx, next, feedback)) {
+        if (await reconfirmExecution(ctx, next)) {
           return output(
             `代码验收第 ${entry.round} 轮提出以下修改意见，已重新核对范围并进入执行模式，请原地补修并复验（无需修改实施计划，verify 用 affected 标明全部补修项）：\n${feedback}`,
           );
@@ -357,7 +352,6 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
     if (choice === "回到执行模式补充验证") {
       const next = structuredClone(p);
       next.status = "executing";
-      if (next.autoReviewed) delete next.autoReviewed.execution;
       if (session.grant?.cwd === ctx.cwd) {
         session.executing = true;
         update(ctx, next);
@@ -366,7 +360,7 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
       }
       update(ctx, next);
       if (next.scope && !reviewOnly(next.scope)) {
-        if (await reconfirmExecution(ctx, next, '补充验证')) {
+        if (await reconfirmExecution(ctx, next)) {
           return output("已重新核对范围并回到执行模式，补充验证后用 plan_record verify 记录。");
         }
         session.gateBlockedThisTurn = true;
@@ -397,7 +391,6 @@ export async function checkArchive(
     delete p.acceptedBaseline;
     delete p.acceptedGaps;
     delete p.codeAccepted;
-    if (p.autoReviewed) delete p.autoReviewed.execution;
     s.closing = false;
     s.previewed = false;
     s.previewOps = undefined;

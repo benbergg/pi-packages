@@ -263,7 +263,6 @@ export async function evaluateToolCall(
   const s = g.state;
   const deny = makeDeny(ctx, s.current, name);
 
-  if (s.handoff) return { ...deny("等待阶段压缩，停止本轮操作"), terminate: true };
   if (s.checkingWiki) {
     if ((name === "plan_wiki" && e.input.action === "check") || (name === "wiki_task_list" && e.parentToolCallId)) return;
     return deny("诊断期间只允许核对 Wiki 活跃任务清单");

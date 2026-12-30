@@ -6,9 +6,6 @@ import type { DeepReviewModelConfig, ReviewThinkingLevel } from "./review.ts";
 
 export interface PlanSettings {
   wiki?: boolean;
-  compact?: boolean;
-  compactThresholdRatio?: number;
-  autoReview?: boolean;
   reviewLaunchMode?: "split" | "headless";
   reviewModel?: string;
   reviewProvider?: string;

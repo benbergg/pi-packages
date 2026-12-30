@@ -8,7 +8,6 @@ test('切换聚焦撤销执行及专项授权、交接和预览，不重置本�
   const p = create('任务', '/repo', 'local');
   session.focus(p);
   session.authorize({ cwd: p.cwd, collaboration: true });
-  session.handoff = { plan: p, stage: '开始实施', message: '继续', running: true };
   session.pendingSessionSwitch = { planId: p.id };
   session.advisoryGrant = { members: new Map([['a', { status: 'dispatched' }], ['b', { status: 'reported' }]]) };
   assert.deepEqual(session.pendingAdvisoryMembers(), ['a']);
@@ -18,7 +17,6 @@ test('切换聚焦撤销执行及专项授权、交接和预览，不重置本�
   assert.equal(session.grant, undefined);
   assert.equal(session.executing, false);
   assert.equal(session.advisoryGrant, undefined);
-  assert.equal(session.handoff, undefined);
   assert.equal(session.pendingSessionSwitch, undefined);
   assert.equal(session.previewOps, undefined);
   assert.equal(session.closing, false);

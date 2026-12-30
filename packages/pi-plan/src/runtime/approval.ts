@@ -75,9 +75,8 @@ export interface TaskRuntime {
   display(ctx: ExtensionContext): void;
 }
 
-export function createApproval({ pi, session, get, update, display, prepareStage, choices }: TaskRuntime & {
+export function createApproval({ pi, session, get, update, display, choices }: TaskRuntime & {
   choices: Choices;
-  prepareStage(ctx: ExtensionContext, message: string): boolean;
 }) {
   async function decide<T>(ctx: ExtensionContext, p: Plan, show: () => Promise<T>) {
     const check = await decisionGuard(session, ctx, p);
@@ -106,14 +105,13 @@ export function createApproval({ pi, session, get, update, display, prepareStage
     session.gateBlockedThisTurn = true;
     session.revokeExecution();
   }
-  function approveDesign(ctx: ExtensionContext, p: Plan, message: string, note?: string, decision: 'continue' | 'design_only' = 'continue') {
+  function approveDesign(ctx: ExtensionContext, p: Plan, note?: string, decision: 'continue' | 'design_only' = 'continue') {
     const task = projectTaskReadModel(p);
     const result = decision === 'design_only' ? designDelivery(task) : designConfirmation(task);
     if (!result.allowed) throw new Error(result.reason);
     session.researchGrant = undefined;
     session.advisoryGrant = undefined;
     clearAdvisoryState(p.id);
-    const skipCompact = Boolean(p.hasExecuted);
     const next = structuredClone(p);
     recordReview(next, "design", "approved", note);
     delete next.replanFocus;
@@ -123,28 +121,17 @@ export function createApproval({ pi, session, get, update, display, prepareStage
       next.status = 'acceptance_pending';
       next.next = designDelivered;
       update(ctx, next, 'design_approved');
-      return false;
+      return;
     }
     next.status = "plan_drafting";
     next.next = planHandoff;
     update(ctx, next, "design_approved");
-    return !skipCompact && prepareStage(ctx, message);
   }
   function continueDesign(ctx: ExtensionContext, p: Plan) {
     if (!projectTaskReadModel(p).delivery.confirmedDesign || p.status !== 'acceptance_pending' || p.questions.length)
       throw new Error('请先确认当前设计');
     update(ctx, { ...p, status: 'plan_drafting', next: planHandoff });
     pi.sendUserMessage(planHandoff);
-  }
-  function approvePlan(ctx: ExtensionContext, p: Plan) {
-    if (ready(p).execution.confirmOnly) {
-      const approved = structuredClone(p);
-      recordReview(approved, 'plan', 'approved');
-      session.revokeExecution();
-      update(ctx, { ...approved, status: 'acceptance_pending', next: '计划已确认，无剩余实施项，请核对交付证据' }, 'plan_approved');
-      return;
-    }
-    update(ctx, { ...p, status: "ready", next: "" });
   }
   function withdrawSimpleProposal(ctx: ExtensionContext, p: Plan) {
     update(ctx, { ...p, status: 'planning', milestones: [], scope: undefined, grantSpec: undefined,
@@ -154,7 +141,6 @@ export function createApproval({ pi, session, get, update, display, prepareStage
   function authorize(
     ctx: ExtensionContext,
     source: "input" | "dialog" | "command",
-    message: string,
     { scope, grantSpec, collaboration = false }: Candidate,
     reviewNote?: string,
   ) {
@@ -162,17 +148,18 @@ export function createApproval({ pi, session, get, update, display, prepareStage
     const result = executionAuthorization(projectTaskReadModel(p), scope, grantSpec);
     if (!result.allowed) {
       if (result.next === "accept") {
-        approvePlan(ctx, p);
+        const approved = structuredClone(p);
+        recordReview(approved, 'plan', 'approved', reviewNote);
+        session.revokeExecution();
+        update(ctx, { ...approved, status: 'acceptance_pending', next: '计划已确认，无剩余实施项，请核对交付证据' }, 'plan_approved');
         ctx.ui.notify(result.reason, 'info');
       } else if (result.next === "provide_scope") pi.sendUserMessage(result.reason);
       else throw new Error(result.reason + (result.next === "confirm_design" ? p.next : ""));
       return true;
     }
     if (p.storage === "wiki" && p.taskId) requireWiki(pi);
-    const firstExecution = !p.hasExecuted;
     const next = structuredClone(p);
     if (p.status === "approval_pending") recordReview(next, "plan", "approved", reviewNote);
-    if (p.status === "acceptance_pending" && next.autoReviewed) delete next.autoReviewed.execution;
     next.scope = scope;
     next.grantSpec = grantSpec;
     next.collaboration = collaboration;
@@ -188,7 +175,7 @@ export function createApproval({ pi, session, get, update, display, prepareStage
     session.authorize({ cwd: ctx.cwd, collaboration, ...(grantSpec ? { grantSpec } : {}) });
     logEvent(ctx, p, "authorization", source);
     display(ctx);
-    return firstExecution && !!p.documents.plan && prepareStage(ctx, message);
+    return false;
   }
   function executeApproved(
     ctx: ExtensionContext,
@@ -198,8 +185,8 @@ export function createApproval({ pi, session, get, update, display, prepareStage
     const { scope, grantSpec } = candidate;
     const noteLine = reviewNote ? `\n审核附注：${reviewNote}` : "";
     const grantLine = grantSpec ? `\n结构化权限边界：${formatCapabilityGrant(grantSpec)}` : "";
-    if (authorize(ctx, "dialog", `已确认的执行范围：${scope}${grantLine}${noteLine}`, candidate, reviewNote))
-      return { ...output(get().status === 'acceptance_pending' ? '计划已确认，进入待验收，未授予写权限。' : '已授权，等待阶段压缩后继续。'), terminate: true };
+    if (authorize(ctx, "dialog", candidate, reviewNote))
+      return { ...output('计划已确认，进入待验收，未授予写权限。'), terminate: true };
     const verifyHint = get().validation ? `\n验证：${get().validation}，用 verify(index:1,evidence:实际结果) 记录。` : '';
     return output(`用户已授权：${scope}${grantLine}${noteLine}${verifyHint}\n已切换到执行模式。${executionHandoff}超范围先暂停重议，未授权的外发、额外费用或不可逆操作须另行确认。`);
   }
@@ -207,7 +194,7 @@ export function createApproval({ pi, session, get, update, display, prepareStage
     const message = reviewNote
       ? `只在本次授权范围内执行并验证，到约定停止点即停。审核附注：${reviewNote}`
       : "只在本次授权范围内执行并验证，到约定停止点即停。";
-    if (!authorize(ctx, "command", message, candidate, reviewNote)) pi.sendUserMessage(message);
+    if (!authorize(ctx, "command", candidate, reviewNote)) pi.sendUserMessage(message);
   }
-  return { decide, chooseExecution, replaceScope, deferApproval, approveDesign, continueDesign, approvePlan, withdrawSimpleProposal, authorize, executeApproved, startExecution };
+  return { decide, chooseExecution, replaceScope, deferApproval, approveDesign, continueDesign, withdrawSimpleProposal, authorize, executeApproved, startExecution };
 }

@@ -562,7 +562,7 @@ test("增补保留未知项，用户接受遗留不改变技术结果", async t 
   assert.equal(archived.milestones[2].evidence, undefined);
   assert.equal(archived.milestones[3].outcome, "failed");
 });
-for (const mode of ["dialog", "command", "input"]) test(`阶段压缩：${mode} 先压缩后续接，计划与执行独立`, async (t) => {
+for (const mode of ["dialog", "command", "input"]) test(`阶段压缩：${mode} 直接继续，计划与执行均不触发压缩`, async (t) => {
   const { s, prompt, answers, notes } = await fixture(t, false, undefined, { keepRecentTokens: 30 });
   const order = [];
   s.subscribe(e => {
@@ -583,10 +583,11 @@ for (const mode of ["dialog", "command", "input"]) test(`阶段压缩：${mode} 
   const out = await prompt(dialog ? "评审" : mode === "command" ? "/plan approve" : "确认方案", [
     ...(dialog ? [confirmation] : []), write, guidePlan, plan, propose,
   ]);
-  assert.deepEqual(order, [...(dialog ? ["plan_record"] : []), "start", "end", "write", "plan_guide", "plan_document", "plan_record"]);
+  assert.deepEqual(order, [...(dialog ? ["plan_record"] : []), "write", "plan_guide", "plan_document", "plan_record"]);
   assert.equal(out.at(-4).error, true);
   const planning = s.sessionManager.getBranch().findLast(e => e.message?.role === "user");
-  assert.match(JSON.stringify(planning.message.content), /propose 必须提供 scope/);
+  if (mode === "command") assert.match(JSON.stringify(planning.message.content), /propose 必须提供 scope/);
+  if (dialog) assert.match(out[0].text, /propose 必须提供 scope/);
   assert.equal(list()[0].status, "approval_pending");
   order.length = 0;
   if (dialog) answers.push("确认并执行");
@@ -594,16 +595,11 @@ for (const mode of ["dialog", "command", "input"]) test(`阶段压缩：${mode} 
   const result = await prompt(dialog ? "核对" : mode === "command" ? "/plan execute" : "按计划执行", [
     ...(dialog ? [execute] : []), write,
   ]);
-  assert.deepEqual(order, [...(dialog ? ["plan_record"] : []), "start", "end", "write"]);
+  assert.deepEqual(order, [...(dialog ? ["plan_record"] : []), "write"]);
   assert.equal(result.at(-1).error, false);
   const branch = s.sessionManager.getBranch();
-  assert.equal(branch.filter(e => e.type === "compaction").length, 2);
-  if (dialog) {
-    const index = branch.findLastIndex(e => e.type === "compaction");
-    assert.equal(branch[index - 1].message.role, "toolResult");
-    const continuation = branch.slice(index + 1).find(e => e.message?.role === "user");
-    assert.match(JSON.stringify(continuation?.message.content), /仅写入测试文件/, JSON.stringify(branch.slice(index + 1).map(e => [e.type, e.message?.role, e.message?.content])));
-  }
+  assert.equal(branch.filter(e => e.type === "compaction").length, 0);
+  if (dialog) assert.match(result[0].text, /仅写入测试文件/);
   order.length = 0;
   await prompt(`/plan resume ${list()[0].id}`);
   assert.ok((await prompt("检查恢复状态", [write]))[0].error);
@@ -611,43 +607,7 @@ for (const mode of ["dialog", "command", "input"]) test(`阶段压缩：${mode} 
   assert.deepEqual(order, ["write", "write"]);
   answers.push("最近 7 天使用情况");
   await prompt("/plan doctor");
-  assert.match(notes.at(-1), /成功 2，跳过 0/);
-});
-
-for (const mode of ["cancel", "error", "new-input", "switch"]) test(`阶段压缩：${mode} 时只在普通失败后续接`, async t => {
-  const { s, prompt, notes, answers } = await fixture(t, false, undefined, { keepRecentTokens: 30 });
-  await prompt("/plan 验证压缩中断");
-  await prompt("资料".repeat(200));
-  await prompt("保存设计", [["plan_document", { kind: "design", content: "# 初稿" }]]);
-  answers.push(true, "稍后评审");
-  await prompt("提交", [guidePlan, ["plan_document", { kind: "plan", direct: true, content: validPlan("计划") }], propose]);
-  const stream = s.agent.streamFunction;
-  const events = [];
-  let replacement;
-  s.subscribe(e => {
-    if (e.type === "compaction_start" && mode === "cancel") s.abortCompaction();
-    if (e.type === "compaction_end") {
-      events.push(e.aborted ? "cancel" : e.result ? "ok" : "error");
-      if (mode === "new-input") replacement = s.prompt("先不要执行，调整范围");
-      if (mode === "switch") replacement = s.prompt("/plan pause");
-    }
-    if (e.type === "agent_start") events.push("run");
-  });
-  s.agent.streamFunction = (...args) => {
-    if (s.isCompacting && mode === "error") throw new Error("summary unavailable");
-    return stream(...args);
-  };
-  const out = await prompt("/plan execute", mode === "error" ? [write] : []);
-  await replacement;
-  if (mode === "error") {
-    assert.deepEqual(events, ["error", "run"]);
-    assert.equal(out[0].error, false);
-  } else {
-    assert.deepEqual(events, mode === "new-input" ? ["ok", "run"] : mode === "cancel" ? ["cancel"] : ["ok"]);
-    if (mode === "switch") await prompt(`/plan resume ${list()[0].id}`);
-    const [after] = await prompt("检查权限", [write]);
-    assert.ok(after.error, JSON.stringify(notes));
-  }
+  assert.doesNotMatch(notes.at(-1), /阶段压缩/);
 });
 
 const simple = { action:'propose', lightweight:true, scope:'只改本地按钮文案', validation:'打开设置并检查按钮' };
@@ -2237,12 +2197,12 @@ test("带附注的自然语言确认通过弹窗推进，不静默授权", async
   assert.equal(allowed[0].error, false);
 });
 
-test("plan_document 保存 design 传 scope 可一步拉起确认，且关闭阶段压缩设置生效", async (t) => {
-  const { prompt, answers, s } = await fixture(t, false, undefined, { keepRecentTokens: 30 });
+test("plan_document 保存 design 传 scope 可一步拉起确认，且无阶段压缩设置", async (t) => {
+  const { prompt, answers, s, panels } = await fixture(t, false, undefined, { keepRecentTokens: 30 });
   const compacted = [];
   s.subscribe((e) => { if (e.type === "compaction_start") compacted.push(true); });
-  answers.push("阶段自动压缩：开启", "关闭自动压缩");
   await prompt("/plan settings");
+  assert.doesNotMatch(panels.at(-1), /阶段自动压缩|阶段自动评审/);
   await prompt("/plan 一步提审");
   await prompt("调研".repeat(150));
   answers.push("确认方案并编写实施计划");
@@ -2332,21 +2292,21 @@ test("replaceScope 切换执行范围不重复触发阶段压缩", async (t) => 
     ["plan_document", { kind: "design", content: "# 设计" }],
     ["plan_record", { action: "request_design", scope: "设计要点" }],
   ]);
-  assert.equal(compacts, 1);
+  assert.equal(compacts, 0);
   answers.push("确认计划并执行");
   await prompt("计划", [
     guidePlan,
     ["plan_document", { kind: "plan", content: validPlan("计划", ["Task 1", "Task 2"]) }],
     ["plan_record", { action: "propose", milestones: ["Task 1", "Task 2"], scope: "执行 Task 1" }],
   ]);
-  assert.equal(compacts, 2);
+  assert.equal(compacts, 0);
   answers.push("确认并执行");
   const next = await prompt("切换范围", [
     ["plan_record", { action: "request_execution", replaceScope: true, scope: "执行 Task 2" }],
     write,
   ]);
   assert.deepEqual(next.map((r) => r.error), [false, false], JSON.stringify(next));
-  assert.equal(compacts, 2);
+  assert.equal(compacts, 0);
 });
 
 test("调研期白名单放行 bash 与 vortex，request_research 临时放行其他外部只读工具并确认方案后收回", async (t) => {
@@ -2660,7 +2620,7 @@ test("执行中 replan(target=design) 保留 hasExecuted，重新确认设计与
     ["plan_document", { kind: "design", content: "# 初版设计" }],
     ["plan_record", { action: "request_design", scope: "初版设计要点" }],
   ]);
-  assert.equal(compacts, 1);
+  assert.equal(compacts, 0);
 
   answers.push("确认计划并执行");
   await prompt("初版计划", [
@@ -2668,7 +2628,7 @@ test("执行中 replan(target=design) 保留 hasExecuted，重新确认设计与
     ["plan_document", { kind: "plan", content: validPlan("初版计划", ["Task 1"]) }],
     ["plan_record", { action: "propose", milestones: ["Task 1"], scope: "执行 Task 1" }],
   ]);
-  assert.equal(compacts, 2);
+  assert.equal(compacts, 0);
   assert.equal(list()[0].hasExecuted, true);
 
   await prompt("执行排障".repeat(150));
@@ -2680,7 +2640,7 @@ test("执行中 replan(target=design) 保留 hasExecuted，重新确认设计与
   ]);
   assert.deepEqual(redesign.map((r) => r.error), [false, false, false], JSON.stringify(redesign));
   assert.equal(list()[0].hasExecuted, true, "replan(design) must preserve hasExecuted");
-  assert.equal(compacts, 2, "re-approving design after execution must not trigger compaction again");
+  assert.equal(compacts, 0, "re-approving design after execution must not trigger compaction again");
 
   answers.push(true, "确认计划并执行");
   const replanRes = await prompt("同步计划并恢复执行", [
@@ -2689,7 +2649,7 @@ test("执行中 replan(target=design) 保留 hasExecuted，重新确认设计与
   ]);
   assert.deepEqual(replanRes.map((r) => r.error), [false, false], JSON.stringify(replanRes));
   assert.equal(list()[0].status, "executing");
-  assert.equal(compacts, 2, "re-authorizing plan after replan(design) must not trigger compaction again");
+  assert.equal(compacts, 0, "re-authorizing plan after replan(design) must not trigger compaction again");
 });
 
 test("propose 支持 dropMilestones 显式废弃或改名替换旧里程碑，并拦截非法传参", async (t) => {
