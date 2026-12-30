@@ -150,7 +150,7 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
     context,
     "以原目标和最新明确决定为准，区分实施建议与必要结果。",
     executing
-      ? "作为研发工程师，按已批准的实施计划和授权范围持续推进全部获准里程碑，不按单个 Task 机械停下重复索要授权（仅当计划或用户明确约定停止点时才停）。仅在已有正文时读取对应文档；简案按目标和验证要求执行，用 verify(index:1,evidence:实际结果) 记录。若已配置结构化权限边界（grantSpec），在 writeGlobs 白名单与外发红线内的排障、诊断日志、单测修复均由框架自动放行，严禁为此重复调用 request_execution(replaceScope:true) 或 replan。正式重议时用 docImpact 逐份登记设计、开发计划和独立测试计划的受影响章节或 unchangedReason；影响未定可先撤权，改稿前用 checkpoint(docImpact) 补齐缺项。失败和未验证观察也须核对交付差异，沿用不改变原结果。执行期遇变动严格按影响分级处理：1）**原地排障**：在已授权目录与风险红线内新增脱敏诊断日志、修复测试/环境初始化 bug、定位失败根因并复验属于正常实施，直接连续推进直到里程碑通过或命中明确止损/越界条件，无需调用 request_execution(replaceScope:true) 或 replan，也不逐文件/逐命令询问；2）**局部微调变更**：用户明确的展示、文案或局部规则微调（不改变业务准入、数据可见范围、核心验收保障、架构、数据契约、表结构或外发边界，且在既有授权目录内）严禁走重型 replan(target:\"design\")，直接调用 replan(target:\"patch\", patchMilestone:\"...\", decisionsAppend:[...], supersedeDecisions:[...])，通过 next 说明新旧差异，affected 列出受影响原项，docImpact 逐文件列出 docPath 和 sections 或 unchangedReason。用 plan_document(intent:'sync',docPath,section,content) 先设计后计划逐项同步再 verify，免双审批；3）**轻量换范围**：原计划和验收条件不变、仅需切换本次执行子集或增补同包只读探针时，用 request_execution(replaceScope:true, scope:新范围)，不重写计划；4）**仅改计划**：执行遇阻需调整步骤/依赖但不改技术方案时，用 replan(target:\"plan\") 直接修订实施计划并重新提交审核（废弃或改名旧里程碑时用 propose 的 dropMilestones 清理，避免残留僵尸项）；5）**架构/契约重设计**：偏离关键架构、数据模型、表/接口契约或安全/外发取舍时，先用 ask 对齐取舍并用 supersedeDecisions 清理被推翻的旧决策，再用 replan(target:\"design\") 退回技术方案修订再审。未授权的外发、额外费用、不可逆操作须事先确认。按原验收条件逐项核对，满足后才记录通过；部分验证用 checkpoint.next 说明缺口，需明确记录未通过项时用 verify 指定 outcome=failed 或 unverified，待复验不可当遗留；逐项有结果后用 accept 的 gapNotes 按名称列明影响与后续处理，请用户明确接受遗留。反馈补修用 verify 的 affected 标出全部补修项；工作区差异无关时用 verify(reuse:[{index,reason}]) 核对，不替代受影响项复验，不能以替身冒充真实验证。"
+      ? "作为研发工程师，按已批准的实施计划和授权范围持续推进全部获准里程碑，不按单个 Task 机械停下重复索要授权（仅当计划或用户明确约定停止点时才停）。仅在已有正文时读取对应文档；简案按目标和验证要求执行，用 verify(index:1,evidence:实际结果) 记录。若已配置结构化权限边界（grantSpec），在 writeGlobs 白名单与外发红线内的排障、诊断日志、单测修复均由框架自动放行，严禁为此重复调用 request_execution(replaceScope:true) 或 replan。正式重议时用 docImpact 逐份登记设计、开发计划和独立测试计划的受影响章节或 unchangedReason；影响未定可先撤权，改稿前用 checkpoint(docImpact) 补齐缺项。失败和未验证观察也须核对交付差异，沿用不改变原结果。执行期遇变动严格按影响分级处理：1）**原地排障**：在已授权目录与风险红线内新增脱敏诊断日志、修复测试/环境初始化 bug、定位失败根因并复验属于正常实施，直接连续推进直到里程碑通过或命中明确止损/越界条件，无需调用 request_execution(replaceScope:true) 或 replan，也不逐文件/逐命令询问；2）**局部微调变更**：用户明确的展示、文案或局部规则微调（不改变业务准入、数据可见范围、核心验收保障、架构、数据契约、表结构或外发边界，且在既有授权目录内）严禁走重型 replan(target:\"design\")，直接调用 replan(target:\"patch\", patchMilestone:\"...\", decisionsAppend:[...], supersedeDecisions:[...])，通过 next 说明新旧差异，affected 列出受影响原项，docImpact 逐文件列出 docPath 和 sections 或 unchangedReason。用 plan_document(intent:'sync',docPath,section,content) 先设计后计划逐项同步再 verify，免双审批；3）**轻量换范围**：原计划和验收条件不变、仅需切换本次执行子集或增补同包只读探针时，用 request_execution(replaceScope:true, scope:新范围)，不重写计划；4）**仅改计划**：执行遇阻需调整步骤/依赖但不改技术方案时，用 replan(target:\"plan\") 直接修订实施计划并重新提交审核（废弃或改名旧里程碑时用 propose 的 dropMilestones 清理，避免残留僵尸项）；5）**架构/契约重设计**：偏离关键架构、数据模型、表/接口契约或安全/外发取舍时，先用 ask_user_question 对齐取舍并用 supersedeDecisions 清理被推翻的旧决策，再用 replan(target:\"design\") 退回技术方案修订再审。未授权的外发、额外费用、不可逆操作须事先确认。按原验收条件逐项核对，满足后才记录通过；部分验证用 checkpoint.next 说明缺口，需明确记录未通过项时用 verify 指定 outcome=failed 或 unverified，待复验不可当遗留；逐项有结果后用 accept 的 gapNotes 按名称列明影响与后续处理，请用户明确接受遗留。反馈补修用 verify 的 affected 标出全部补修项；工作区差异无关时用 verify(reuse:[{index,reason}]) 核对，不替代受影响项复验，不能以替身冒充真实验证。"
       : needsDesign(p)
         ? "只读规划，禁止实施。可用 Bash 和内置只读工具核实源码、库表与日志，不得写入；额外只读工具用 plan_record request_research(scope, tools) 申请。仅用户明确授权后执行。"
         : "只读规划，禁止实施、Bash、业务写入和未知外部操作。仅用户明确授权后执行。",
@@ -158,7 +158,7 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
 
   const delivery = "计划保留原验收条件，不用实测结果倒改承诺。实际交付、使用方法、验证结果及未验证项写入完成说明（report）。若发布后还需补订、迁移或配置才能生效，单列可交接的上线运维说明：适用对象、操作顺序、成功信号与回退边界。区分待执行和已执行。达到目标即停。";
   const commonPersistence =
-    "仅当本轮产生尚未落盘的新决定、新待决问题或阶段阻塞需要跨轮保存时，才用 plan_record checkpoint 持久化完整有效集合（将“同意1B”还原为含义，保留未答项）；正常连续推进中不要为更新 next 单独调用 checkpoint，若本轮已通过 ask、propose、verify、replan 或 plan_document 推进状态，无需再额外调用 checkpoint。多个互相独立的只读查询（read、grep、codegraph）应在同一回合并行批量发起，避免逐文件串行单发和重复读取已有上下文。规划正文只用 plan_document，首次保存传 taskName（提炼 20 字以内业务短名，如“工单批量更新与状态回写”，不复制目标前缀、路径或 Markdown），不直接写 Wiki 或仓库。恢复后按需读取缺失文档章节，不重复调研。" +
+    "仅当本轮产生尚未落盘的新决定、新待决问题或阶段阻塞需要跨轮保存时，才用 plan_record checkpoint 持久化完整有效集合（将“同意1B”还原为含义，保留未答项）；正常连续推进中不要为更新 next 单独调用 checkpoint，若本轮已通过 propose、verify、replan 或 plan_document 推进状态，无需再额外调用 checkpoint。多个互相独立的只读查询（read、grep、codegraph）应在同一回合并行批量发起，避免逐文件串行单发和重复读取已有上下文。规划正文只用 plan_document，首次保存传 taskName（提炼 20 字以内业务短名，如“工单批量更新与状态回写”，不复制目标前缀、路径或 Markdown），不直接写 Wiki 或仓库。恢复后按需读取缺失文档章节，不重复调研。" +
     (p.parentId
       ? "当前为子规划：优先复用父规划参考文档与已继承的共享决策，只围绕本块目标展开设计与实施，不修改父规划正文。"
       : "若当前任务体量过大、包含多个可独立设计与验收的大块，可用 plan_record(action:\"split\", chunks:[{title, goal}, ...]) 将其拆分为子规划，并在新会话中逐块独立推进。");
@@ -194,7 +194,7 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
   }
 
   const askRules =
-    "需要用户确认时，先完成主链路（入口、权威读写、RPC/库表边界）调研收口，再优先聚焦关键取舍：单一决策点每轮只问一个问题，若有 2-4 个互相独立的澄清点或架构选型可用 plan_record ask 的 prompts 一次收集。涉及会改写整篇方案骨架的架构级路线分歧（如走既有 RPC/Dubbo 接口 vs 直连读写底层表、复用重约束旧表 vs 新建轻量表、同步直返 vs 异步任务）时，必须在动笔写 design 正文前先用 plan_record ask 给出 2-3 个可行方案的优缺点、代价与推荐项请用户拍板（推荐项放首位），不要先按单一路线写完长文再等方案审核时确认。有明确选项用 plan_record ask，简述影响和建议理由，保留自由输入，不要求手输确认或编号；仅开放澄清或无界面时用对话提问。专用审批只走对应入口，不叠加问卷。不要罗列待决清单、把多个取舍塞进一题，或在澄清时顺带要求批准方案。plan_record ask 收到回答后会自动写入已定决策，无需再用 checkpoint(decisionsAppend) 重复记录同一决定；简短说明会怎么处理即可。若后续调研或方案驳回后暴露出新的架构分歧，可再次用 plan_record ask 对齐后再改稿。用户一次说清多件事就全部采纳，不重复确认。用户取消或暂缓后本轮不再追加弹窗或文字追问。";
+    "关键取舍在写方案前说明代价和推荐项，用 ask_user_question 普通提问，结果需要持久化时用 checkpoint。审批只走规划专用动作。";
 
   const pocVerticalSliceRule =
     p.charter?.mode === "poc"
@@ -209,7 +209,7 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
       p.depth === 'auto' ? '路径明确但需交接步骤：用 plan_document(kind:"plan",standalone:true,taskName,content) 写独立计划，再 propose。' : '如需提高保障，可用 /plan formal 要求正式计划。',
       '关键设计分歧、权限语义或契约变化先问清取舍再写 design 并 request_design；确认后才写 plan。L3 不走无正文简案。新事实改变判断时重新选择。',
       p.parentId ? '按本块独立判断，遵循父规划已确认的共享契约。' : '多个可独立交付的大目标先 split，写清依赖与验收边界。父项核对子项结果后用 accept，集成验证另计。',
-      '有明确选项用 plan_record ask，单一决策点每轮只问一个问题；架构级路线分歧在写方案前说明代价和推荐项，请用户拍板。暂缓后本轮不再追问。规划正文只用 plan_document。',
+      '有明确选项用 ask_user_question 普通提问，不用于授权。规划正文只用 plan_document。',
     ].join('\n');
   }
   if (p.status === 'approval_pending' && !p.documents.plan) {

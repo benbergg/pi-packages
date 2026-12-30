@@ -41,21 +41,11 @@ test("同名修订不沿用通过证据，单条缺 index 单独提示", async (
   p.status="plan_ready";
   p.revised=true;
   p.milestones=[{name:"检查", evidence:"旧观察"}];
-  await assert.rejects(record(p,{action:"propose",scope:"本地验证",milestones:["检查"]},{},false,()=>{},assert.fail), /affected/);
-  await record(p,{action:"propose",scope:"本地验证",milestones:["检查"],affected:["检查"]},{},false,()=>{},assert.fail);
+  await assert.rejects(record(p,{action:"propose",scope:"本地验证",milestones:["检查"]},{},false,()=>{}), /affected/);
+  await record(p,{action:"propose",scope:"本地验证",milestones:["检查"],affected:["检查"]},{},false,()=>{});
   assert.equal(p.milestones[0].evidence,undefined);
   assert.equal(p.milestones[0].observation,"旧观察");
-  await assert.rejects(record(p,{action:"verify",evidence:"观察"},{},false,()=>{},assert.fail),/缺少 index/);
-});
-
-test("无 UI 时先保存待决并改为文字提问，不尝试打开界面", async () => {
-  const p = create("目标", process.cwd(), "local");
-  const saved = [];
-  const text = await record(p, { action: "ask", question: "范围", options: ["A", "B"] },
-    { hasUI: false }, false, state => saved.push(structuredClone(state)), assert.fail);
-  assert.match(text, /回复中询问：范围/);
-  assert.deepEqual(saved[0].questions, ["范围（A / B）"]);
-  assert.deepEqual(saved[0].decisions, []);
+  await assert.rejects(record(p,{action:"verify",evidence:"观察"},{},false,()=>{}),/缺少 index/);
 });
 
 function choices(ask) {
@@ -105,36 +95,4 @@ test("coordinates 忽略 sourceDocs 顺序与空字符串默认值", () => {
   const m1 = coordinates("t", [{ action: "merge", sourceDoc: "a", targetPath: "p", section: "" }]);
   const m2 = coordinates("t", [{ action: "merge", sourceDoc: "a", targetPath: "p" }]);
   assert.equal(m1, m2);
-});
-
-test("多题澄清一次传递至 pi-ask，后续阶段 ask 不销毁状态与范围", async () => {
-  const api = choices(async (_, questions, kind) => {
-    assert.equal(kind, "question");
-    assert.equal(questions.length, 2);
-    return { status: "submitted", answers: [{ selected: ["保留"] }, { selected: ["本月"] }] };
-  });
-  const p = create("目标", process.cwd(), "local");
-  p.status = "plan_drafting";
-  p.scope = "仅修改本地测试";
-  p.documents.design = "/tmp/design.md";
-  const res = await record(
-    p,
-    {
-      action: "ask",
-      prompts: [
-        { question: "历史数据", options: ["保留", "清理"] },
-        { question: "范围", options: ["全部", "本月"] },
-      ],
-    },
-    { hasUI: true, sessionManager: { getSessionId: () => "s1" }, ui: { notify() {} } },
-    false,
-    () => {},
-    api.askQuestion,
-    api.askQuestions,
-  );
-  assert.match(res, /历史数据：保留[\s\S]+范围：本月/);
-  assert.equal(p.status, "plan_drafting");
-  assert.equal(p.scope, "仅修改本地测试");
-  assert.deepEqual(p.questions, []);
-  assert.deepEqual(p.decisions, ["历史数据：保留", "范围：本月"]);
 });

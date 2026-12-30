@@ -54,7 +54,6 @@ test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop gu
   p.milestones = [{ name: "M1 最小垂直切片" }, { name: "M2 批量对比" }];
   const fakeCtx = { cwd: "/tmp/demo", hasUI: false };
   const noopSave = () => {};
-  const noopAsk = async () => undefined;
 
   const failedMsg = await record(
     p,
@@ -62,7 +61,6 @@ test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop gu
     fakeCtx,
     true,
     noopSave,
-    noopAsk,
   );
   assert.match(failedMsg, /继续原地排障并复验/);
   assert.match(failedMsg, /勿按单轮调试停下索要许可/);
@@ -73,7 +71,6 @@ test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop gu
     fakeCtx,
     true,
     noopSave,
-    noopAsk,
   );
   assert.match(partialPassMsg, /已完成 1\/2/);
   assert.match(partialPassMsg, /下一项：M2 批量对比/);
@@ -86,7 +83,6 @@ test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop gu
     fakeCtx,
     true,
     noopSave,
-    noopAsk,
   );
   assert.match(allPassMsg, /待验收/);
   assert.match(allPassMsg, /plan_record accept/);
@@ -97,7 +93,6 @@ test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop gu
     fakeCtx,
     true,
     noopSave,
-    noopAsk,
   );
   assert.match(pureNextMsg, /无需每步单独调用 checkpoint 更新 next/);
 
@@ -107,7 +102,6 @@ test("P1-6: verify and pure-next checkpoint return actionable anti-micro-stop gu
     fakeCtx,
     true,
     noopSave,
-    noopAsk,
   );
   assert.doesNotMatch(decisionCheckpointMsg, /无需每步单独调用 checkpoint/);
 });
@@ -119,7 +113,7 @@ test("部分通过后恢复：停点优先，后续任务不是失败项；重�
   p.milestones = ["输入", "选靶", "测量"].map(name => ({ name }));
   let saved;
   const verify = (index, outcome) => record(p, { action: "verify", index, outcome, evidence: "实测记录" },
-    { cwd: p.cwd }, true, value => { saved = structuredClone(value); }, async () => undefined);
+    { cwd: p.cwd }, true, value => { saved = structuredClone(value); });
   for (const index of [1, 2]) {
     const msg = await verify(index, "passed");
     assert.match(saved.next, /约定停点.*等待.*否则.*继续/);

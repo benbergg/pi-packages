@@ -45,7 +45,7 @@ pi -e /Users/lg/workspace/pi-packages/packages/pi-plan
 | `/plan cancel`、`/plan archive` | 取消并本地归档、浏览归档记录。取消不删除或关闭关联的 Wiki 任务 |
 | `/plan wiki`、`/plan settings` | 接续已有 Wiki 任务、配置默认存储方式、深度评审模型（如 `gpt-6.2-sol`） |
 
-`/plan` 菜单、需求澄清和确认面板支持 ↑↓ 选择、Enter 确认、数字键 1–9 直选和 Esc 取消。全屏模式还可用鼠标左键点击选项；普通模式由终端接管鼠标。澄清时可选“其他：自由输入”。
+普通澄清使用 `ask_user_question`，不会写入决定或授予权限；需要跨轮保留的结论通过 `checkpoint` 记录。聚焦任务后禁止通过 `kind: "permission"` 代替设计、执行或验收审批。
 
 在 `/plan` 目标中明确给出 `workspace/active/<任务ID>` 时，唯一匹配的活跃任务直接接续，匹配多个任务时再选择。修订当前计划指定章节不再确认，替换整篇文档仍需确认。接续任务已有开发计划时，新增测试计划可选单独成文或写入原文件的同名章节。独立计划仍是 `plan`，后续读取、评审与修订指向新文件；`verify` 用于验证结果。
 

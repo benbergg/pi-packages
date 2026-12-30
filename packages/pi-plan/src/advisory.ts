@@ -156,7 +156,7 @@ function convergence(dispatched: boolean): string {
   return [
     "亲查能改变决策的证据，按来源去重，说明独有发现、跨领域联系及驳回理由。事实冲突查原文，因果冲突找区分性验证，价值取舍交用户，不投票。",
     '专项直接给结论，不凑候选、不强制立项。需留存时在收尾前用 plan_document(kind: "research") 记录证据、未知和下一步。',
-    '仅有真实方向取舍时 ask；仅用户拍板新目标后 plan_record(action: "set_goal", goal: ...)。',
+    '仅有真实方向取舍时用 ask_user_question；仅用户拍板新目标后 plan_record(action: "set_goal", goal: ...)。',
     ...(dispatched ? ['否则 plan_record(action: "finish_advisory") 撤权并保留原目标。仅当新证据能改变决定时才重新申请下一轮。'] : []),
   ].join("\n");
 }
@@ -180,7 +180,7 @@ export function buildAdvisoryDispatchPrompt(
     "共享只读，不要传 base。权威上下文自动注入，按下列参数派工，不增删模型或推理参数，无需抄写长任务包。Warp Pi 默认加载全局规则，除非明确禁用或缺失，不要求重读 AGENTS.md。需追问时改用 autoClose: false。",
     ...(allowedTools.length ? [`额外只读工具：${allowedTools.join("、")}，在途期间主控等待回报。`] : []),
     ...members,
-    "派发后结束本轮，等待自动回报，勿轮询。在途时不写 research、不 ask、不收尾或换团。失败和部分回报不算验证通过。agent_send 仅向存活成员澄清原任务。",
+    "派发后结束本轮，等待自动回报，勿轮询。在途时不写 research、不发起立项决策、不收尾或换团。失败和部分回报不算验证通过。agent_send 仅向存活成员澄清原任务。",
     evidence(mode), convergence(true),
   ].join("\n");
 }

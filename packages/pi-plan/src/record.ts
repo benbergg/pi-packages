@@ -1,7 +1,5 @@
 import { Type, type Static } from "typebox";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Choices } from "./choice.ts";
-import { logEvent } from "./diagnostics.ts";
 import { capabilityGrantSchema } from "./governance.ts";
 import { pendingDocs } from './quality.ts';
 import { computeWorkspaceDiffFingerprint, findStaleVerifiedMilestones } from "./risk.ts";
@@ -47,7 +45,7 @@ const chunkInputSchema = Type.Object(
 
 export const recordSchema = Type.Object(
   {
-    action: Type.Enum(["checkpoint", "ask", "propose", "request_research", "request_advisory", "finish_advisory", "set_goal", "split", "request_design", "request_execution", "verify", "accept", "replan"]),
+    action: Type.Enum(["checkpoint", "propose", "request_research", "request_advisory", "finish_advisory", "set_goal", "split", "request_design", "request_execution", "verify", "accept", "replan"]),
     collaboration: Type.Optional(Type.Boolean({ description: "propose 或 request_execution 需要 Warp 成员时设为 true，随范围展示协作和费用" })),
     scope: Type.Optional(Type.String({ pattern: "\\S", description: "request_design 填方案要点；request_research 填只读调研范围；request_advisory 填专家会诊/前沿调研聚焦范围；propose（正式计划必填）和 request_execution 只写批准后允许的实施对象、写入与验证范围、费用、外发及不可逆影响" })),
     grantSpec: Type.Optional(capabilityGrantSchema),
@@ -77,21 +75,6 @@ export const recordSchema = Type.Object(
     supersedeDecisions: Type.Optional(Type.Array(text, { minItems: 1, description: "将已被新需求/新决定推翻的旧决策移出当前活跃列表并归档至 supersededDecisions（支持完整条目或关键片段匹配）" })),
     questions: Type.Optional(Type.Array(text, { description: "全部待决问题和选项含义；解决后传 []" })),
     next: Type.Optional(Type.String()),
-    question: Type.Optional(text),
-    options: Type.Optional(Type.Array(text, { minItems: 2, description: "候选方案或选项；架构/路线选型时将推荐方案放首位，并简述核心收益与代价" })),
-    prompts: Type.Optional(
-      Type.Array(
-        Type.Object({
-          question: text,
-          options: Type.Array(text, { minItems: 2 }),
-        }),
-        {
-          minItems: 1,
-          maxItems: 4,
-          description: "ask 一次展示 1-4 个互相独立的澄清或架构选型问题（多题面板），推荐项放首位并简述代价，与 question/options 互斥",
-        },
-      ),
-    ),
     milestones: Type.Optional(
       Type.Array(text, { minItems: 1, uniqueItems: true, description: "按实施顺序列出全部里程碑名称" }),
     ),
@@ -187,9 +170,6 @@ export async function record(
   ctx: ExtensionContext,
   authorized: boolean,
   save: (p: Plan) => void,
-  askQuestion: Choices["askQuestion"],
-  askQuestions?: Choices["askQuestions"],
-  onDeferred?: () => void,
 ) {
   if (!writable(p)) throw new Error("已结束的任务不可改写");
   let supersededCount = 0;
@@ -358,55 +338,6 @@ export async function record(
       ]
         .filter(Boolean)
         .join("\n");
-    }
-    case "ask": {
-      if (u.prompts && (u.question || u.options)) throw new Error("ask 用 question+options 或 prompts，不要同时传");
-      const items = u.prompts ?? (u.question && u.options ? [{ question: u.question, options: u.options }] : undefined);
-      if (!items?.length) throw new Error("需要 question 与 options，或 prompts");
-      const formatted = items.map((q) => `${q.question}（${q.options.join(" / ")}）`);
-      p.questions = [...new Set([...p.questions, ...formatted])];
-      if (needsDesign(p)) p.status = "planning";
-      save(p);
-      if (!ctx.hasUI) return "请在回复中询问：" + formatted.join("；");
-      const replies = items.length === 1
-        ? (() => askQuestion(ctx, items[0].question, items[0].options).then((r) => (r ? [r] : undefined)))()
-        : askQuestions
-          ? askQuestions(ctx, items)
-          : (async () => {
-              const out = [];
-              for (const q of items) {
-                const r = await askQuestion(ctx, q.question, q.options);
-                if (!r) return out.length ? out : undefined;
-                out.push(r);
-              }
-              return out;
-            })();
-      const resolved = await replies;
-      const answered: string[] = [];
-      for (const [i, q] of items.entries()) {
-        const reply = resolved?.[i];
-        const answer = reply?.text ?? reply?.selected[0];
-        logEvent(ctx, p, "interaction", "ask", !answer?.trim() ? "cancel" : reply?.text ? "free_text" : "selected");
-        if (!answer?.trim()) continue;
-        p.questions = p.questions.filter((existing) => existing !== formatted[i]);
-        const entry = `${q.question}：${answer}`;
-        if (!p.decisions.includes(entry)) p.decisions.push(entry);
-        answered.push(items.length === 1 ? `用户选择：${answer}` : entry);
-      }
-      if (answered.length < items.length) {
-        if (answered.length) save(p);
-        onDeferred?.();
-        return [...answered, "未答问题已保留，本轮停止追问。下次仅继续未答项。"].join("\n");
-      }
-      if (needsDesign(p) && p.documents.design && !p.questions.length && p.pendingRevision !== "design") awaitDesignApproval(p);
-      save(p);
-      const hasPriorRejectionOrReplan = Boolean(
-        p.pendingRevision || p.replanFocus || (p.governance?.replanCount ?? 0) > 0 || p.reviews?.some((r) => r.verdict === "rejected"),
-      );
-      const cleanupHint = hasPriorRejectionOrReplan && p.decisions.length > answered.length
-        ? "\n（提示：若以上新决定推翻了此前已定决策，请用 plan_record checkpoint(supersedeDecisions: [...]) 或 decisions 替换清理冲突旧条目，避免污染后续评审。）"
-        : "";
-      return answered.join("\n") + cleanupHint;
     }
     case "propose": {
       if (u.lightweight && (p.depth === 'standard' || p.depth === 'deep'))

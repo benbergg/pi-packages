@@ -66,7 +66,6 @@ export class PlanSessionState {
   reviewRequested = false;
   justArchived = false;
   archiveScopeAskedThisTurn = false;
-  askCountThisTurn = 0;
   gateBlockedThisTurn = false;
   bypassWikiConfirmedThisTurn = false;
   checkingWiki = false;
@@ -75,7 +74,6 @@ export class PlanSessionState {
   memberQuestionCancelled = false;
   stopped = false;
   addedTools: string[] = [];
-  hiddenAsk = false;
   readonly latestPlanContent = new Map<string, string>();
 
   pendingAdvisoryMembers(): string[] {
@@ -92,7 +90,6 @@ export class PlanSessionState {
     this.gateBlockedThisTurn = false;
     this.bypassWikiConfirmedThisTurn = false;
     this.declinedWiki = false;
-    this.askCountThisTurn = 0;
   }
 
   readModel(plan: Plan, cwd: string) {

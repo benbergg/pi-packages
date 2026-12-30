@@ -522,14 +522,13 @@ test("无原会话授权时从待验收恢复执行不死锁，且执行中暂�
   assert.equal(f.toolResults[1].isError, false, JSON.stringify(f.toolResults[1]));
 });
 
-test("方案 B：design 允许 intent=revise、驳回后 ask 提示清理冲突决策、评审通过不因非阻断建议改稿", async (t) => {
+test("设计驳回后可显式修订，独立评审通过不因非阻断建议改稿", async (t) => {
   // 1. buildDeepReviewDispatchPrompt 包含无阻断通过不改稿提示
   const sample = create("提示词校验", "/tmp/demo", "local");
   sample.documents.design = "/tmp/demo/design.md";
   const dispatch = buildDeepReviewDispatchPrompt(sample, "design");
   assert.match(dispatch, /按用户指示修订文档或继续确认流程/);
 
-  // 2. design 已有正文时传入 intent: "revise" 不再报错，且驳回后 ask 附带冲突决策清理提示
   const f = await setupSession(t, { withWarp: false });
   const p = create("修订设计 intent 兼容", f.cwd, "local");
   p.decisions = ["旧决策：force 顺便清理角色绑定"];
@@ -540,20 +539,9 @@ test("方案 B：design 允许 intent=revise、驳回后 ask 提示清理冲突�
   save(p);
   await f.session.prompt(`/plan resume ${p.id.slice(0, 8)}`);
 
-  f.answers.push("仅移出目录，不动角色绑定");
   mockTurns(f.session, [
     {
       content: [
-        {
-          type: "toolCall",
-          id: "ask1",
-          name: "plan_record",
-          arguments: {
-            action: "ask",
-            question: "确认 force 行为？",
-            options: ["仅移出目录，不动角色绑定", "代调公司接口"],
-          },
-        },
         {
           type: "toolCall",
           id: "doc1",
@@ -568,9 +556,7 @@ test("方案 B：design 允许 intent=revise、驳回后 ask 提示清理冲突�
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
 
-  assert.equal(f.toolResults[0].isError, false, JSON.stringify(f.toolResults[0]));
-  assert.match(f.toolResults[0].result.content[0].text, /替换清理冲突旧条目/);
-  assert.equal(f.toolResults[1].isError, false, `design intent=revise should succeed: ${JSON.stringify(f.toolResults[1])}`);
+  assert.equal(f.toolResults[0].isError, false, `design intent=revise should succeed: ${JSON.stringify(f.toolResults[0])}`);
   assert.match(readFileSync(p.documents.design, "utf8"), /修订后方案/);
 });
 

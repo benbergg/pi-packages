@@ -782,25 +782,6 @@ test('无 UI 不模拟设计确认；实施修订和拆分责任不能仅确认�
   }
 });
 
-test('逐题取消后保留首答，同轮不重问，继续只问未答项', async t => {
-  const { prompt, answers, panels } = await fixture(t);
-  await prompt('/plan 选择展示范围');
-  const prompts = ['显示', '时间'].map(question => ({question, options:['全部','部分']}));
-  answers.push('全部', undefined);
-  const again = ['plan_record', {action:'ask', ...prompts[1]}];
-  const before = panels.length;
-  const out = await prompt('选择', [['plan_record',{action:'ask', prompts}], again]);
-  assert.match(out[0].text, /未答问题已保留/);
-  assert.equal(out[1].error, true);
-  assert.equal(panels.length, before + 2);
-  assert.deepEqual(list()[0].decisions, ['显示：全部']);
-  assert.deepEqual(list()[0].questions, ['时间（全部 / 部分）']);
-  answers.push('部分');
-  await prompt('继续', [again]);
-  assert.deepEqual(list()[0].questions, []);
-  assert.equal(panels.length, before + 3);
-});
-
 test('设计暂缓后同轮保存不催重新确认', async t => {
   const {prompt,answers,panels} = await fixture(t);
   await prompt('/plan 保存设计');
@@ -1011,7 +992,7 @@ test("阶段职责：按阶段裁剪指令，同一目标和决定贯穿设计�
     assert.match(text, /导出兼容旧编码/);
     assert.match(text, /旧编码保留原值/);
   }
-  assert.match(planning, /有明确选项用 plan_record ask/);
+  assert.match(planning, /有明确选项用 ask_user_question/);
   assert.ok(!planning.includes(designReview));
   assert.ok(!deepPlanning.includes(designReview));
   assert.match(planning, /lightweight:true.*validation/);
@@ -1462,60 +1443,37 @@ test("旧版 Wiki 不能冒充可无绑定写入的版本", () => {
   );
 });
 
-test("取消保留待决，手填确认并执行仅记录答案，不开启写权限", async (t) => {
-  const { prompt, answers } = await fixture(t);
-  await prompt("/plan 测试普通问答");
-  const ask = ["plan_record", { action: "ask", question: "按钮文案", options: ["继续", "返回"] }];
-  answers.push(undefined);
-  await prompt("选择文案", [ask]);
-  assert.equal(list()[0].questions.length, 1);
-  answers.push({ text: "确认并执行" });
-  const [reply, blocked] = await prompt("填写文案", [ask, write]);
-  assert.equal(reply.error, false, reply.text);
-  assert.deepEqual(list()[0].questions, []);
-  assert.deepEqual(list()[0].decisions, ["按钮文案：确认并执行"]);
-  assert.equal(blocked.error, true);
-});
-
-test("同轮最多二次澄清，取消即止，超限延至下一轮", async (t) => {
-  const { prompt, answers } = await fixture(t);
-  await prompt("/plan 数据迁移");
-  assert.match(instructions(list()[0], false), /每轮只问一个问题/);
-  assert.match(instructions(list()[0], false), /架构级路线分歧/);
-  const history = ["plan_record", { action: "ask", question: "历史数据怎么处理？", options: ["保留", "清理"] }];
-  const route = ["plan_record", { action: "ask", question: "写入路线选哪个？", options: ["通过 Dubbo 接口（推荐）", "直连数据库"] }];
-  const scope = ["plan_record", { action: "ask", question: "迁移哪些数据？", options: ["全部", "本月"] }];
-  answers.push("保留", "通过 Dubbo 接口（推荐）", "本月");
-  const out = await prompt("讨论", [history, route, scope]);
-  assert.deepEqual(out.map((r) => r.error), [false, false, true]);
-  assert.deepEqual(answers, ["本月"]);
-  assert.deepEqual(list()[0].decisions, ["历史数据怎么处理？：保留", "写入路线选哪个？：通过 Dubbo 接口（推荐）"]);
-  await prompt("继续", [scope]);
-  assert.deepEqual(list()[0].decisions, [
-    "历史数据怎么处理？：保留",
-    "写入路线选哪个？：通过 Dubbo 接口（推荐）",
-    "迁移哪些数据？：本月",
-  ]);
-
-  // 取消后本轮立刻停止，不再弹第二次
-  answers.push(undefined);
-  const cancelled = await prompt("取消测试", [scope, history]);
-  assert.deepEqual(cancelled.map((r) => r.error), [false, true]);
+test("聚焦任务普通问答不改授权或审批记录，permission 在只读及执行中均拦截", async t => {
+  const f = await fixture(t, false, undefined, undefined, 'push');
+  await f.prompt('/plan 修正按钮');
+  assert.ok(f.s.getActiveToolNames().includes('ask_user_question'));
+  const questions = [{question:'按钮文案？', allowOther:false, options:[{label:'确认并执行'}, {label:'暂缓'}]}];
+  const ask = kind => ['ask_user_question', {kind, questions}];
+  for (const executing of [false, true]) {
+    if (executing) {
+      f.answers.push('确认并执行');
+      await f.prompt('授权', [['plan_record', {...simple, grantSpec:{writeGlobs:['output.txt'], allowBash:false}}]]);
+    }
+    const before = list()[0];
+    const panels = f.panels.length;
+    f.answers.push('确认并执行', '确认并执行');
+    const out = await f.prompt('询问', [ask(undefined), ask('question'), ask('permission'), write,
+      ['write', {path:'outside.txt', content:'blocked'}]]);
+    assert.deepEqual(out.map(r => r.error), [false, false, true, !executing, true], JSON.stringify(out));
+    assert.match(out[2].text, /request_execution/);
+    assert.equal(f.panels.length, panels + 2);
+    assert.deepEqual(list()[0], before);
+  }
 });
 
 test("新会话恢复已决和未决问题，变更范围暂停授权，保留验证结果", async (t) => {
   const first = await fixture(t);
   await first.prompt("/plan 从想法开始");
-  first.answers.push("保留");
   await first.prompt("讨论", [
     [
       "plan_record",
-      { action: "ask", question: "历史数据", options: ["保留", "清理"] },
-    ],
-    [
-      "plan_record",
       {
-        action: "checkpoint",
+        action: "checkpoint", decisions: ["历史数据：保留"],
         questions: ["范围：全部或本月"],
         next: "确认范围",
       },
@@ -2095,16 +2053,15 @@ test("同轮连贯：澄清后提审、独立评审后重提审、确认设计�
     stopReason: "stop",
   }));
   await prompt("/plan 同轮连贯测试");
-  // 1. ask answered -> save design -> request_design (choose independent review) -> revise design -> request_design (approve) -> save plan -> propose (approve & execute)
+  // 已决定事项持久化后可继续评审。
   answers.push(
-    "保留",
     "独立评审方案",
     true,
     "确认方案并编写实施计划",
     "确认计划并执行",
   );
   const out = await prompt("一气呵成", [
-    ["plan_record", { action: "ask", question: "兼容旧数据？", options: ["保留", "清理"] }],
+    ["plan_record", { action: "checkpoint", decisions: ["保留旧数据"] }],
     ["plan_document", { kind: "design", content: "# 初稿" }],
     ["plan_record", { action: "request_design", scope: "保留旧数据" }],
     ["plan_document", { kind: "design", content: "# 修订稿" }],
@@ -2507,27 +2464,23 @@ test("/plan 后直接换行或制表符输入多行需求时仍正确激活规�
   assert.ok(!s.getActiveToolNames().includes("plan_document"));
 });
 
-test("审核驳回后重置提问配额且整稿重写免冗余确认", async (t) => {
+test("审核驳回后追加新决定，整稿重写免冗余确认", async (t) => {
   const { prompt, answers, panels } = await fixture(t);
   await prompt("/plan 权限退役架构对齐");
   answers.push(
-    "全量与多公司均支持",
-    "通过 Dubbo 接口（推荐）",
     "调整方案",
     { text: "改走 Dubbo 接口并确认记录表方案" },
-    "新建轻量记录表（推荐）",
     "确认方案并编写实施计划",
   );
   const out = await prompt("完整澄清与驳回修订", [
-    ["plan_record", { action: "ask", question: "操作范围？", options: ["全量与多公司均支持", "仅多公司"] }],
-    ["plan_record", { action: "ask", question: "权限变更方式？", options: ["通过 Dubbo 接口（推荐）", "直连数据库"] }],
+    ["plan_record", { action: "checkpoint", decisions: ["全量与多公司均支持", "通过 Dubbo 接口"] }],
     ["plan_document", { kind: "design", content: "# 初版技术方案" }],
     ["plan_record", { action: "request_design", scope: "初版要点" }],
-    ["plan_record", { action: "ask", question: "Dubbo 模式下记录存哪里？", options: ["新建轻量记录表（推荐）", "复用旧台账"] }],
+    ["plan_record", { action: "checkpoint", decisionsAppend: ["Dubbo 模式下记录存哪里？：新建轻量记录表（推荐）"] }],
     ["plan_document", { kind: "design", content: "# 改走 Dubbo 后的完整修订方案" }],
     ["plan_record", { action: "request_design", scope: "Dubbo + 轻量记录表" }],
   ]);
-  assert.deepEqual(out.map((r) => r.error), Array(7).fill(false), JSON.stringify(out));
+  assert.deepEqual(out.map((r) => r.error), Array(6).fill(false), JSON.stringify(out));
   assert.ok(!panels.some((p) => p.includes("替换整篇文档？")), panels.join("\n---\n"));
   assert.equal(list()[0].status, "plan_drafting");
   assert.ok(list()[0].decisions.includes("Dubbo 模式下记录存哪里？：新建轻量记录表（推荐）"));

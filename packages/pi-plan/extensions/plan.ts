@@ -134,7 +134,7 @@ async function checkDocumentCoverage(ctx: ExtensionToolContext, p: Plan) {
 
 export default function planExtension(pi: ExtensionAPI) {
   const choices = createChoices(pi);
-  const { choose, confirmAction, askQuestion, askQuestions, selectTask } = choices;
+  const { choose, confirmAction, askQuestion, selectTask } = choices;
   const session = new PlanSessionState();
   const runtime = { pi, session, get, update, display };
   const { decide, chooseExecution, deferApproval, replaceScope, approveDesign, continueDesign, withdrawSimpleProposal, authorize, executeApproved, startExecution } =
@@ -343,17 +343,12 @@ export default function planExtension(pi: ExtensionAPI) {
   function sync(ctx: ExtensionContext) {
     const active = pi.getActiveTools();
     const enabled = !!session.current || session.picking;
-    const hideAsk = enabled && !managedMember;
     const desired = enabled ? [...tools, "grep", "find", "ls"] : [];
-    const hadAsk = active.includes("ask_user_question");
-    if (hideAsk && hadAsk) session.hiddenAsk = true;
-    const restoreAsk = !hideAsk && session.hiddenAsk;
-    if (restoreAsk) session.hiddenAsk = false;
     const keep = active.filter(
-      (t) => !session.addedTools.includes(t) && (!tools.includes(t) || enabled) && !(hideAsk && t === "ask_user_question"),
+      (t) => !session.addedTools.includes(t) && (!tools.includes(t) || enabled),
     );
     session.addedTools = desired.filter((t) => !keep.includes(t));
-    const next = [...keep, ...session.addedTools, ...(restoreAsk && !keep.includes("ask_user_question") ? ["ask_user_question"] : [])];
+    const next = [...keep, ...session.addedTools];
     if (next.length !== active.length || next.some((t) => !active.includes(t))) pi.setActiveTools(next);
     display(ctx);
   }
@@ -474,7 +469,6 @@ export default function planExtension(pi: ExtensionAPI) {
     return { docPath: absPath, markdown: readFileSync(absPath, "utf8") };
   }
   function rejectReview(ctx: ExtensionContext, p: Plan, stage: ReviewStage, reason: string) {
-    session.askCountThisTurn = 0;
     const next = structuredClone(p);
     const entry = recordReview(next, stage, "rejected", reason);
     update(ctx, next, `${stage}_rejected`);
@@ -784,7 +778,7 @@ export default function planExtension(pi: ExtensionAPI) {
     const planTool = tools.includes(e.toolName);
     if (planTool || (session.current && ["wiki_task_write", "wiki_task_close_preview", "wiki_task_close_apply"].includes(e.toolName))) {
       const op = e.input.action;
-      const allowed = ["checkpoint", "ask", "request_research", "request_advisory", "finish_advisory", "set_goal", "split", "request_design", "request_execution", "propose", "verify", "accept", "replan", "pick", "preview", "check"];
+      const allowed = ["checkpoint", "request_research", "request_advisory", "finish_advisory", "set_goal", "split", "request_design", "request_execution", "propose", "verify", "accept", "replan", "pick", "preview", "check"];
       const action = typeof op === "string" && allowed.includes(op) ? `${e.toolName}.${op}` : e.toolName;
       const text = e.content[0]?.type === "text" ? e.content[0].text : "";
       logEvent(ctx, session.current, planTool ? "tool" : "wiki", action, e.isError ? "error" : "ok", e.isError ? category(text) : undefined);
@@ -911,7 +905,7 @@ export default function planExtension(pi: ExtensionAPI) {
     name: "plan_record",
     label: "规划记录",
     description:
-      "checkpoint 保存有效决策、待决项和下一步（支持 supersedeDecisions 将被推翻的旧决策归档）；ask 提出澄清问题或写设计前的多方案架构选型（支持单题 question+options 或 1-4 个独立问题的 prompts，推荐项放首位并简述代价），普通对话用 checkpoint 记录待决项；request_research 在调研阶段申请外部只读工具临时放行（传 scope 与 tools）；request_advisory 传 scope，省略 advisors 仅获取研判指引，显式传成员申请只读会诊或前沿调研（mode=research，可选 tools）；finish_advisory 待回报后结束会诊授权并保留原目标，换团前先收尾；set_goal 在探索/立项拍板后锁定本轮明确目标（传 goal，可选 adoptionMode/sources/successCriteria/killCriteria 记录立项指标与止损线，原始探索保留在 originalGoal）；split 将大任务拆分为多个可独立规划的子块（传 chunks:[{title,goal}]，可选 chunkIndex 指定立即在新会话派生并启动第 N 块，或仅传 goal 单块派生）；request_design 展示 scope 中的技术方案要点，用户可仅确认设计或继续编写实施计划；propose 简案传 lightweight:true、scope 与 validation 或 milestones 清单，直接请求确认；正式计划必须传 scope 描述批准后的完整执行范围（修订时仅用 affected 标注真正受影响的里程碑、用 dropMilestones 显式废弃或替换旧里程碑），审核通过即直接进入执行；request_execution 用于轻量计划或单独更换执行范围（replaceScope:true）；verify 记录实际验证；accept 预览收敛变更并确认结项（前沿/预研任务可传 verdict 与 verdictNote 记录最终采纳结论）；replan 变更分级修订：target=patch 用于不改架构/契约/外发边界的局部微调（免双审批，可传 patchMilestone 与 supersedeDecisions），target=plan（默认）仅修订实施计划，target=design 用于架构/契约重设计并退回技术方案。",
+      "checkpoint 保存有效决策、待决项和下一步（支持 supersedeDecisions 将被推翻的旧决策归档）；request_research 在调研阶段申请外部只读工具临时放行（传 scope 与 tools）；request_advisory 传 scope，省略 advisors 仅获取研判指引，显式传成员申请只读会诊或前沿调研（mode=research，可选 tools）；finish_advisory 待回报后结束会诊授权并保留原目标，换团前先收尾；set_goal 在探索/立项拍板后锁定本轮明确目标（传 goal，可选 adoptionMode/sources/successCriteria/killCriteria 记录立项指标与止损线，原始探索保留在 originalGoal）；split 将大任务拆分为多个可独立规划的子块（传 chunks:[{title,goal}]，可选 chunkIndex 指定立即在新会话派生并启动第 N 块，或仅传 goal 单块派生）；request_design 展示 scope 中的技术方案要点，用户可仅确认设计或继续编写实施计划；propose 简案传 lightweight:true、scope 与 validation 或 milestones 清单，直接请求确认；正式计划必须传 scope 描述批准后的完整执行范围（修订时仅用 affected 标注真正受影响的里程碑、用 dropMilestones 显式废弃或替换旧里程碑），审核通过即直接进入执行；request_execution 用于轻量计划或单独更换执行范围（replaceScope:true）；verify 记录实际验证；accept 预览收敛变更并确认结项（前沿/预研任务可传 verdict 与 verdictNote 记录最终采纳结论）；replan 变更分级修订：target=patch 用于不改架构/契约/外发边界的局部微调（免双审批，可传 patchMilestone 与 supersedeDecisions），target=plan（默认）仅修订实施计划，target=design 用于架构/契约重设计并退回技术方案。",
     parameters: recordSchema,
     async execute(_, u, _s, _on, ctx) {
       if (u.action === "split") {
@@ -1124,20 +1118,13 @@ export default function planExtension(pi: ExtensionAPI) {
         }
         return confirmExecution(u);
       }
-      if ((u.action === "ask" || u.action === "set_goal") && session.advisoryGrant) {
+      if (u.action === "set_goal" && session.advisoryGrant) {
         const pending = session.pendingAdvisoryMembers();
         if (pending.length > 0) {
           throw new Error(
             `调研/会诊团仍有未回报成员（${pending.join("、")}），请等待全员汇合回报后再发起立项决策或锁定目标；如需中止卡住成员请调用 agent_abort`,
           );
         }
-      }
-      if (u.action === "ask") {
-        if (session.gateBlockedThisTurn) throw new Error("用户已暂缓，本轮不再弹窗或文字追问。");
-        if (session.askCountThisTurn >= 2) {
-          throw new Error("本轮已达到弹窗提问上限，不再重复弹窗。若仍有阻塞设计的未决问题，请在正文简洁列出该问题与推荐选项，等用户下一轮回复后再继续。");
-        }
-        session.askCountThisTurn += 1;
       }
       if (u.action === 'propose') {
         if (session.gateBlockedThisTurn) throw new Error('本轮已暂缓，不再提交或请求执行。');
@@ -1231,9 +1218,6 @@ export default function planExtension(pi: ExtensionAPI) {
         ctx,
         session.executing,
         (p) => update(ctx, structuredClone(p), u.action),
-        askQuestion,
-        askQuestions,
-        () => { session.gateBlockedThisTurn = true; },
       );
       let goalAuditSuffix = "";
       if (u.action === "set_goal" && session.advisoryGrant) {

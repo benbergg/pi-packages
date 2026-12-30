@@ -72,47 +72,6 @@ export function createChoices(pi: Pick<ExtensionAPI, "events">) {
   function askQuestion(ctx: ExtensionContext, question: string, options: string[] = []) {
     return request(ctx, question, options, true, "question");
   }
-  async function askQuestionsLocal(ctx: ExtensionContext, items: { question: string; options: string[] }[], signal?: AbortSignal) {
-    const ask = resolve();
-    if (ask) {
-      const result = await ask(
-        ctx,
-        items.map((item) => ({
-          question: item.question,
-          options: item.options.map((label) => ({ label })),
-          allowOther: true,
-        })),
-        "question",
-        signal,
-      );
-      return result.status === "submitted" ? result.answers : undefined;
-    }
-    const answers: Answer[] = [];
-    for (const item of items) {
-      const reply = await requestLocal(ctx, item.question, item.options, true, "question", signal);
-      if (!reply) return answers.length ? answers : undefined;
-      answers.push(reply);
-    }
-    return answers;
-  }
-  async function askQuestions(ctx: ExtensionContext, items: { question: string; options: string[] }[]) {
-    if (items.length === 1) {
-      const reply = await askQuestion(ctx, items[0].question, items[0].options);
-      return reply ? [reply] : undefined;
-    }
-    const bridge = queryUiPromptBridge(pi.events);
-    if (!bridge) return askQuestionsLocal(ctx, items, ctx.signal);
-    return bridge.wrap<Answer[] | undefined>(
-      {
-        kind: "question",
-        title: items[0]?.question ?? "多项问答",
-        questions: items.map((item) => ({ question: item.question, options: item.options, allowOther: true })),
-      },
-      (sig) => askQuestionsLocal(ctx, items, sig),
-      (res) => (res.status === "submitted" && res.answers?.length ? res.answers : undefined),
-      ctx.signal,
-    );
-  }
   async function chooseDesign(ctx: ExtensionContext, title: string, allowDesignOnly: boolean, deepLabel?: string, allowFeedback = false) {
     const options = [
       { id: 'web', label: '在网页中查看并审核' },
@@ -139,6 +98,6 @@ export function createChoices(pi: Pick<ExtensionAPI, "events">) {
       ctx.signal,
     );
   }
-  return { choose, chooseDesign, confirmAction, askQuestion, askQuestions, selectTask };
+  return { choose, chooseDesign, confirmAction, askQuestion, selectTask };
 }
 export type Choices = ReturnType<typeof createChoices>;

@@ -920,7 +920,7 @@ test("buildAdvisorBrief supports deliverable types, exclude, peer roster, and ch
   assert.equal(formatConvergenceAuditWarning(coveredAudit), "");
 });
 
-test("advisory barrier blocks premature research/ask/set_goal & external tools, audits convergence, archives exploration decisions, and emits close-advisory", async (t) => {
+test("advisory barrier blocks premature research/set_goal & external tools, audits convergence, archives exploration decisions, and emits close-advisory", async (t) => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("探索 Hybrid AX + Marks 与富文本视觉校验", f.cwd, "local");
   p.decisions = ["本轮只做调研，核实已有 Marks 与校验边界，不实施。"];
@@ -968,12 +968,11 @@ test("advisory barrier blocks premature research/ask/set_goal & external tools, 
   f.eventBus.emit("pi-warp:dispatched", { name: "marks", taskId: "t1", mode: "shared" });
   f.eventBus.emit("pi-warp:dispatched", { name: "verify", taskId: "t2", mode: "shared" });
 
-  // While members are pending, premature research write / ask / set_goal must be blocked
+  // While members are pending, premature research write / set_goal must be blocked
   mockTurns(f.session, [
     {
       content: [
         { type: "toolCall", id: "doc_early", name: "plan_document", arguments: { kind: "research", content: "# 提前写" } },
-        { type: "toolCall", id: "ask_early", name: "plan_record", arguments: { action: "ask", question: "立项？", options: ["A", "B"] } },
         { type: "toolCall", id: "sg_early", name: "plan_record", arguments: { action: "set_goal", goal: "提前锁定" } },
       ],
     },
@@ -982,13 +981,11 @@ test("advisory barrier blocks premature research/ask/set_goal & external tools, 
   await f.session.prompt("尝试抢跑");
   await new Promise((r) => setImmediate(r));
   await f.session.waitForIdle();
-  const recentBlocked = f.toolResults.slice(-3);
+  const recentBlocked = f.toolResults.slice(-2);
   assert.equal(recentBlocked[0].isError, true);
   assert.match(recentBlocked[0].result.content[0].text, /仍有未回报成员/);
   assert.equal(recentBlocked[1].isError, true);
   assert.match(recentBlocked[1].result.content[0].text, /仍有未回报成员/);
-  assert.equal(recentBlocked[2].isError, true);
-  assert.match(recentBlocked[2].result.content[0].text, /仍有未回报成员/);
 
   // Simulate both members reported
   f.eventBus.emit("pi-warp:reported", {

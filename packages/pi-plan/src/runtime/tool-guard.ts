@@ -271,10 +271,13 @@ export async function evaluateToolCall(
   if (s.restoreError) return deny(s.restoreError);
   if (s.picking) return name === "plan_wiki" || name === "wiki_task_list" ? undefined : deny("请先选择规划");
 
+  if (s.current && name === "ask_user_question" && e.input.kind !== undefined && e.input.kind !== "question")
+    return deny("当前规划只允许普通提问。请用 plan_record request_design、propose、request_execution 或 accept 发起专用审批。");
   const memberResult = guardManagedMember(e, ctx, g, deny);
   if (memberResult.handled) return memberResult.decision;
 
   if (!s.current) return guardUnfocused(e, ctx, g, deny);
+  if (name === "ask_user_question") return;
   if (g.writer.allows(e) || (PLAN_TOOLS as readonly string[]).includes(name) || readOnly(e, ctx.cwd)) return;
 
   const current = s.current;
