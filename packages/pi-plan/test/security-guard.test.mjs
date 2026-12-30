@@ -77,6 +77,16 @@ for (const policy of [undefined, 'readonly']) {
   });
 }
 
+for (const policy of [undefined, 'readonly']) {
+  test(`${policy ?? '临时研究授权'} 不允许 MCP 取消后台任务`, async t => {
+    const call = guard(t, policy, policy ? undefined : ['mcp']);
+    const cancelTask = 'vortex/task-id';
+    assert.equal((await call('mcp', { server: 'vortex', cancelTask }))?.block, true);
+    assert.equal((await call('mcp', { cancelTask }))?.block, true);
+    assert.equal(await call('mcp', { server: 'vortex' }), undefined);
+  });
+}
+
 test('临时研究授权不能打开网关管理动作或 Vortex 写工具', async t => {
   const call = guard(t, undefined, ['mcp', 'mcp__vortex']);
   assert.equal((await call('mcp', { action: 'install' }))?.block, true);

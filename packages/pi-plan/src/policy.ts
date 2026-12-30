@@ -55,9 +55,13 @@ export function isExternalTool(name: string, cwd: string) {
     name === "web_search" || name === "web_fetch" || readOnlyMcpTools.has(name) || loadExtraReadOnlyMcp(cwd).tools.has(name);
 }
 
+function isMcpManagement(input: Record<string, unknown>) {
+  return input.cancelTask !== undefined || input.url !== undefined || (input.action !== undefined && input.action !== "status");
+}
+
 // 内置代理和网关管理动作不能通过临时工具授权扩大权限。
 export function restrictedMcpCall(name: string, input: Record<string, unknown>) {
-  if (name === "mcp") return Boolean(input.action || input.url || input.tool);
+  if (name === "mcp") return isMcpManagement(input) || Boolean(input.tool);
   return builtInNamespaces.some(ns => name === ns || name.startsWith(`${ns}__`));
 }
 export function readOnly(e: ToolCallEvent, cwd?: string) {
@@ -71,11 +75,11 @@ export function readOnly(e: ToolCallEvent, cwd?: string) {
     if (e.toolName.startsWith(`${ns}__`)) return readOnlyMcpTools.has(e.toolName.slice(ns.length + 2));
   }
   if (e.toolName === "codegraph" && typeof e.input.action === "string" && queries.has(e.input.action)) return true;
+  if (e.toolName === "mcp" && isMcpManagement(e.input)) return false;
   const extra = loadExtraReadOnlyMcp(cwd);
   if (extra.tools.has(e.toolName)) return true;
   if (extra.namespaces.some((ns) => e.toolName === ns || e.toolName.startsWith(`${ns}__`))) return true;
   if (e.toolName === "mcp") {
-    if (e.input.url) return false;
     if (e.input.action === "status") return true;
     if (!e.input.action) {
       if (typeof e.input.tool === "string" && (readOnlyMcpTools.has(e.input.tool) || extra.tools.has(e.input.tool))) return true;
