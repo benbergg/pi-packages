@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { isSensitivePath } from "./capability.ts";
 export { isSensitivePath } from "./capability.ts";
 import {
-  changeLines, evidenceSourceLabel,
+  changeLines, deliveryLabel, dispatchLines, evidenceSourceLabel,
   formatAdoptionMode,
   formatAdoptionVerdict,
   type ExecutionBaseline,
@@ -470,7 +470,7 @@ export function formatAcceptanceCard(p: Plan, scan?: WorkspaceDiffScan, currentF
 
   if (p.milestones.length) {
     if (p.decisions.length) lines.push(`有效决定：${p.decisions.join('；')}`);
-    lines.push(...changeLines(p));
+    lines.push(...changeLines(p), ...dispatchLines(p));
     if (!currentFingerprint || p.milestones.some(m => !m.verifiedFingerprint)) lines.push('工作区基线不可比，请核对实际交付与验证覆盖。');
     lines.push("验证证据：");
     for (const [i, m] of p.milestones.entries()) {
@@ -480,7 +480,7 @@ export function formatAcceptanceCard(p: Plan, scan?: WorkspaceDiffScan, currentF
         : m.outcome === "failed"
           ? `✗ 失败${m.observation ? `（${trimLine(m.observation)}）` : ""}`
           : `○ 未验证${m.observation ? `（${trimLine(m.observation)}）` : ""}`;
-      const prefix = p.validation && p.milestones.length === 1 ? '' : `${i + 1}. ${m.name} — `;
+      const prefix = p.validation && p.milestones.length === 1 ? '' : `${i + 1}. ${deliveryLabel(m)} — `;
       lines.push(`  ${prefix}${status}${evidenceSourceLabel(m)}${staleTag}`);
       if (m.reuse) lines.push(`    沿用依据：${m.reuse.reason}`);
       if (!m.evidence && p.gapNotes?.[m.name]) lines.push(`    影响与后续：${p.gapNotes[m.name]}`);

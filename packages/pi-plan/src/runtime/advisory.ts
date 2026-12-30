@@ -121,6 +121,7 @@ export function createAdvisory(runtime: PlanRuntime) {
     const outcomes = [...session.advisoryGrant.members].map(([name, m]) => {
       if (m.status === "approved") return `${name}：未派发`;
       if (m.status === "reported") return `${name}：已回报`;
+      if (m.status === "stale_report") return `${name}：过时参考，不计通过`;
       return `${name}：${m.abortReason ? reasons[m.abortReason] : "失败、中止或未完成"}`;
     });
     closeAdvisory(p.id, true);

@@ -80,6 +80,8 @@ export function acceptance(
     return blocked("父规划仍有未完成的确认或修订，不能结项", "revise");
   if (researchOnly) return allowed;
   if (pending) return blocked("仍有反馈、待决问题或文档未同步，请先处理", "revise");
+  const integration = d.gaps.filter(m => m.integration);
+  if (integration.length) return blocked(`集成验证缺口：${integration.map(m => m.name).join('、')}。成员回报不能替代主控独立 verify，请核对实际接口与联调结果。`, 'verify');
   const missing = d.gaps.filter(m => m.outcome !== "failed" && m.outcomeSource !== "verify");
   if (missing.length) return blocked("先完成全部里程碑验证，待复验：" + missing.map(m => m.name).join("、"), "verify");
   for (const { name } of d.gaps) {

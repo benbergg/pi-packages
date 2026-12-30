@@ -19,7 +19,8 @@ export interface ResearchGrant {
 export interface AdvisoryMemberState {
   spec: AdvisorSpec;
   brief: string;
-  status: "approved" | "dispatched" | "reported" | "aborted";
+  status: "approved" | "dispatched" | "reported" | "aborted" | "stale_report";
+  dispatchedAtRevision?: number;
   taskId?: string;
   abortReason?: Exclude<WarpAbortedEvent["reason"], "manual">;
   extracted?: ExtractedLedger;
@@ -75,6 +76,8 @@ export class PlanSessionState {
   stopped = false;
   addedTools: string[] = [];
   readonly latestPlanContent = new Map<string, string>();
+  // 切换聚焦后，在途回报仍按 Warp 任务号归还原规划。
+  readonly dispatchOwners = new Map<string, string>();
 
   pendingAdvisoryMembers(): string[] {
     if (!this.advisoryGrant) return [];

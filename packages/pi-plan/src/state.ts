@@ -110,6 +110,11 @@ export const docImpact = Type.Union([
 ]);
 const schema = Type.Object({
   decisionRevision: Type.Optional(Type.Integer({ minimum: 0 })),
+  dispatches: Type.Optional(Type.Array(Type.Object({
+    taskId: text, member: text, dispatchedAtRevision: Type.Integer({ minimum: 0 }),
+    targetMilestones: Type.Optional(Type.Array(text)),
+    status: Type.Enum(['dispatched', 'reported', 'aborted', 'stale_report'] as const),
+  }))),
   changes: Type.Optional(Type.Array(Type.Object({
     target: Type.Enum(["patch", "plan", "design"]), reason: text,
     affected: Type.Array(text), added: Type.Array(text), dropped: Type.Array(text),
@@ -173,6 +178,8 @@ const schema = Type.Object({
   milestones: Type.Array(
     Type.Object({
       name: text,
+      member: Type.Optional(text),
+      integration: Type.Optional(Type.Literal(true)),
       evidence: Type.Optional(text),
       ...evidenceSource,
       observation: Type.Optional(text),
@@ -323,7 +330,8 @@ export function writable(p: Plan) {
   return p.status !== "completed" && p.status !== "cancelled";
 }
 export function reopen(m: Plan["milestones"][number]): Plan["milestones"][number] {
-  return { name: m.name, observation: m.evidence ?? m.observation };
+  return { name: m.name, ...(m.member && { member: m.member }), ...(m.integration && { integration: m.integration }),
+    observation: m.evidence ?? m.observation };
 }
 // dropped 是取消项的唯一来源，不将其放回参与进度和验收计算的 milestones。
 export function changeLines(p: Plan) {
@@ -623,6 +631,18 @@ export function evidenceSourceLabel(m: Plan['milestones'][number]): string {
   return source.length ? ` [${source.join('；')}]` : '';
 }
 
+export function deliveryLabel(m: Plan['milestones'][number]) {
+  return m.integration ? `${m.name}（主控独立集成验证）` : m.member ? `${m.name}（成员交付：${m.member}）` : m.name;
+}
+
+export function dispatchLines(p: Plan) {
+  return (p.dispatches ?? []).map(d => {
+    const status = d.status === 'stale_report' ? 'stale_report · 过时参考，不计通过'
+      : d.status === 'reported' ? '已回报，非验证证据' : d.status === 'dispatched' ? '已派工' : '未完成';
+    return `${d.member} / ${d.taskId}（派工 v${d.dispatchedAtRevision} → 当前 v${p.decisionRevision ?? 0}）：${status}${d.targetMilestones ? ' · ' + d.targetMilestones.join('、') : ''}`;
+  });
+}
+
 export function summary(p: Plan, task = projectTaskReadModel(p)) {
   const parentInfo = p.parentId ? findPlan(p.parentId) : undefined;
   const parentLine = p.parentId
@@ -655,6 +675,7 @@ export function summary(p: Plan, task = projectTaskReadModel(p)) {
     ...childLines,
     ...(!hasCurrentProposal(p) && p.milestones.length ? ["此前里程碑（非当前提案）："] : []),
     ...changeLines(p),
+    ...dispatchLines(p),
     ...pendingDocs(p).map(d => `待同步 ${d.path} #${d.section} → ${d.names.join('、')}`),
     p.pendingFeedback ? `验收反馈待判定：${p.pendingFeedback}` : '',
     ...p.milestones.filter(m => !m.evidence && m.observation && m.outcome !== 'failed' && !m.outcomeSource).map(m => `待复验（历史观察不计为本轮结果）：${m.name}`),
@@ -662,7 +683,7 @@ export function summary(p: Plan, task = projectTaskReadModel(p)) {
     delivery.hasMilestones && `已验证 ${delivery.verified.length}/${p.milestones.length}${delivery.gaps.length ? ` · 遗留或待验 ${delivery.gaps.length}` : ''}`,
     ...p.milestones.map(
       (m, i) =>
-        `${m.evidence ? "✓" : "○"} ${p.validation && p.milestones.length === 1 ? '验证结果' : `${i + 1}. ${m.name}`} — ${m.evidence ? "已证实：" + trimSummaryEvidence(m.evidence) : m.outcome === "failed" ? "失败" : "未验证"}${m.observation ? "（观察：" + trimSummaryEvidence(m.observation) + "）" : ""}${evidenceSourceLabel(m)}`,
+        `${m.evidence ? "✓" : "○"} ${p.validation && p.milestones.length === 1 ? '验证结果' : `${i + 1}. ${deliveryLabel(m)}`} — ${m.evidence ? "已证实：" + trimSummaryEvidence(m.evidence) : m.outcome === "failed" ? "失败" : "未验证"}${m.observation ? "（观察：" + trimSummaryEvidence(m.observation) + "）" : ""}${evidenceSourceLabel(m)}`,
     ),
     ...(p.acceptedGaps ?? []).map(name => `用户接受遗留：${name}${p.gapNotes?.[name] ? ` — ${p.gapNotes[name]}` : ''}`),
     ...(p.reviews?.length ? p.reviews.slice(-4).map((r) => `审核记录：${formatReviewEntry(r)}`) : []),

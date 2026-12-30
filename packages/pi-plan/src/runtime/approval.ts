@@ -9,7 +9,7 @@ import { logEvent } from "../diagnostics.ts";
 import { formatCapabilityGrant, openBashWithPaths, type CapabilityGrant } from "../governance.ts";
 import { executionHandoff } from "../record.ts";
 import { captureWorkspaceDiffBaseline } from "../risk.ts";
-import { changeLines, dir, projectTaskReadModel, recordReview, type Plan } from "../state.ts";
+import { changeLines, deliveryLabel, dir, projectTaskReadModel, recordReview, type Plan } from "../state.ts";
 import { requireWiki } from "../wiki.ts";
 import { clearAdvisoryState } from "./advisory-store.ts";
 import { label, output } from "./presentation.ts";
@@ -55,8 +55,8 @@ export function executionTitle(p: Plan, cwd: string, { scope, collaboration, gra
 }
 export function proposalLines(p: Plan) {
   if (!p.changes?.length) return p.validation && p.milestones.length === 1
-    ? [`验证：${p.validation}`] : p.milestones.filter(m => !m.evidence).map(m => `• ${m.name}`);
-  return [...changeLines(p),
+    ? [`验证：${p.validation}`] : p.milestones.filter(m => !m.evidence).map(m => `• ${deliveryLabel(m)}`);
+  return [...changeLines(p), ...p.milestones.filter(m => m.member || m.integration).map(deliveryLabel),
     ...(p.milestones.every(m => m.evidence) ? ['确认后直接待验收，不授予写权限'] : [])];
 }
 export function ready(p: Plan) {

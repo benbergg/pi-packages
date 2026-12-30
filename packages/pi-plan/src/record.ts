@@ -83,6 +83,8 @@ const coreActions = [
   Type.Object({ ...proposal, lightweight: Type.Literal(true), scope: text, validation: text }, closed),
   Type.Object({
     ...proposal, lightweight: Type.Optional(Type.Boolean()),
+    memberTargets: Type.Optional(Type.Array(Type.Object({ member: text, targetMilestones: Type.Array(text, { minItems: 1, uniqueItems: true }) }, closed), { description: '成员及交付里程碑名称，不含主控集成项' })),
+    integrationMilestones: Type.Optional(Type.Array(text, { minItems: 1, uniqueItems: true, description: '跨成员接口、联调等主控必须独立 verify 的里程碑名称' })),
     milestones: Type.Optional(Type.Array(text, { minItems: 1, uniqueItems: true, description: "提交全部里程碑；仅重显待审提案可省略" })),
   }, closed),
   Type.Object({ ...verify, ...verification }, closed),
@@ -433,6 +435,24 @@ export async function record(
         if (affected.has(name)) return reopen(old);
         return old;
       });
+      if ("memberTargets" in u) {
+        for (const m of p.milestones) delete m.member;
+        for (const { member, targetMilestones } of u.memberTargets ?? []) {
+          for (const name of targetMilestones) {
+            const m = p.milestones.find(item => item.name === name);
+            if (!m || m.member || m.integration) throw new Error(`成员交付项必须是唯一的非集成里程碑：${name}`);
+            m.member = member;
+          }
+        }
+      }
+      if ("integrationMilestones" in u) {
+        for (const name of u.integrationMilestones ?? []) {
+          const m = p.milestones.find(item => item.name === name);
+          if (!m || m.member) throw new Error(`主控集成项必须是未分配给成员的里程碑：${name}`);
+          if (!m.integration && m.evidence) throw new Error(`改为主控集成项须先用 affected 重开：${name}`);
+          m.integration = true;
+        }
+      }
       delete p.revised;
       p.scope = u.scope && !reviewOnly(u.scope) ? u.scope : undefined;
       p.grantSpec = p.scope ? u.grantSpec : undefined;
@@ -469,6 +489,15 @@ export async function record(
       }
       for (const e of entries) {
         const m = p.milestones[e.index - 1];
+        const passing = (!e.outcome || e.outcome === 'passed') && e.evidenceType !== 'self_report';
+        const dispatch = p.dispatches?.find(d => e.toolRef === d.taskId || e.toolRef === `warp:${d.taskId}`);
+        if (passing && (dispatch || e.toolRef?.startsWith('warp:'))) {
+          const stale = dispatch && dispatch.dispatchedAtRevision < (p.decisionRevision ?? 0);
+          throw new Error(`${stale ? 'stale_report · 过时参考' : '成员回报'}不能作为验证证据，请主控独立 verify：${m.name}`);
+        }
+        if (m.integration && passing &&
+            e.evidenceType !== 'inspection' && e.evidenceType !== 'tool_output')
+          throw new Error(`主控须独立 verify 集成项 ${m.name}，提供实际联调结果和 evidenceType: tool_output 或 inspection`);
         delete m.reuse;
         if (currentFp) m.verifiedFingerprint = currentFp;
         else delete m.verifiedFingerprint;

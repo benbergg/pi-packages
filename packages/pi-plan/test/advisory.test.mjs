@@ -325,6 +325,30 @@ test("advisory approval pins all three spawn arguments across resume without upg
   await spawn(loadAdvisoryState(p.id, f.cwd), sample[0].name, {}, true);
 });
 
+test('恢复会诊后隔离旧决定下的回报，不提取来源也不阻塞撤权', async t => {
+  const f = await setupSession(t, { withWarp: true });
+  const p = create('对照时间格式', f.cwd, 'local');
+  p.decisions = ['Unix 秒'];
+  save(p);
+  const resume = `/plan resume ${p.id}`;
+  await f.session.prompt(resume);
+  f.answers.push('允许单人只读研究（Warp）');
+  const grant = await record(f, { action: 'request_advisory', scope: '核对样例', advisors: [sample[0]] });
+  assert.equal(grant.isError, false);
+  const task = { name: sample[0].name, taskId: 'epoch' };
+  f.eventBus.emit('pi-warp:dispatched', task);
+  assert.equal(loadAdvisoryState(p.id, f.cwd).members.get(task.name).dispatchedAtRevision, 0);
+  assert.equal((await record(f, { action: 'checkpoint', decisions: ['ISO 8601'] })).isError, false);
+  await f.session.prompt(resume);
+  f.eventBus.emit('pi-warp:reported', { ...task, status: '已回报', text: '秒数示例 https://example.com/epoch' });
+  const member = policy(f).grant.members.get(task.name);
+  assert.equal(member.status, 'stale_report');
+  assert.equal(member.extracted, undefined);
+  assert.match((await record(f, { action: 'finish_advisory' })).result.content[0].text, /过时参考/);
+  assert.equal(policy(f).grant, undefined);
+  assert.equal(load(p.id).dispatches[0].status, 'stale_report');
+});
+
 test("finish_advisory restores Watchdog reasons and isolates them by task", async t => {
   const f = await setupSession(t, { withWarp: true });
   const p = create("核对中止原因", f.cwd, "local");

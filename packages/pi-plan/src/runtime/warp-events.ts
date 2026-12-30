@@ -7,14 +7,14 @@ import {
   type WarpPolicySnapshot,
   type WarpReportedEvent,
 } from "../../../pi-protocol/index.ts";
-import { saveAdvisoryState } from "./advisory-store.ts";
+import { loadAdvisoryState, saveAdvisoryState } from "./advisory-store.ts";
 import {
   formatNormalizedVerdictBanner,
   formatUnstructuredReviewReminder,
   normalizeReviewVerdict,
   resolveGovernancePolicy,
 } from "../governance.ts";
-import { depthLabels, statusLabels, save, writable } from "../state.ts";
+import { depthLabels, findPlan, statusLabels, save, writable } from "../state.ts";
 import { logWarpEvent } from "../diagnostics.ts";
 import { extractReportLedger } from "../ledger.ts";
 import type { PlanRuntime } from "./session.ts";
@@ -93,21 +93,37 @@ export function registerWarpEvents(runtime: PlanRuntime) {
     }
   });
   pi.events.on(PI_EVENTS.WARP_DISPATCHED, data => {
-    if (!session.advisoryGrant) return;
     const d = data as Partial<WarpDispatchedEvent>;
-    const state = d.name ? session.advisoryGrant.members.get(d.name) : undefined;
-    if (state) {
+    const p = session.current;
+    if (!p || !writable(p) || !d.taskId || !d.name || p.dispatches?.some(entry => entry.taskId === d.taskId)) return;
+    session.dispatchOwners.set(d.taskId, p.id);
+    const state = session.advisoryGrant?.members.get(d.name);
+    if (state && session.advisoryGrant) {
       state.status = "dispatched";
       state.taskId = d.taskId;
+      state.dispatchedAtRevision = p.decisionRevision ?? 0;
+      delete state.extracted;
       delete state.abortReason;
-      if (session.current) saveAdvisoryState(session.current.id, session.advisoryGrant);
+      saveAdvisoryState(p.id, session.advisoryGrant);
+      return;
     }
+    const targets = session.executing ? p.milestones.filter(m => m.member === d.name).map(m => m.name) : [];
+    (p.dispatches ??= []).push({ taskId: d.taskId, member: d.name, status: 'dispatched',
+      dispatchedAtRevision: p.decisionRevision ?? 0, ...(targets.length && { targetMilestones: targets }) });
+    save(p);
   });
   pi.events.on(PI_EVENTS.WARP_REPORTED, data => {
     const d = data as Partial<WarpReportedEvent>;
     const ok = d.status === "已回报" && (!d.progress || d.progress.state === "completed");
+    const owner = d.taskId && session.dispatchOwners.get(d.taskId);
+    const switched = owner && owner !== session.current?.id;
+    const other = switched ? findPlan(owner) : undefined;
+    const p = switched ? other?.plan : session.current;
+    if (!p || other?.archived || !writable(p)) return;
+    const entry = p.dispatches?.find(item => item.taskId === d.taskId);
+    if (entry && (entry.member !== d.name || entry.status !== 'dispatched')) return;
     logWarpEvent(
-      session.current,
+      p,
       d.name ? `report:${d.name}` : "report",
       ok ? "ok" : "error",
       d.status && d.status !== "已回报" ? d.status : d.progress?.state,
@@ -119,10 +135,35 @@ export function registerWarpEvents(runtime: PlanRuntime) {
         ...(d.usage?.turns !== undefined ? { turns: d.usage.turns } : {}),
       },
     );
-    if (session.current && writable(session.current) && typeof d.usage?.cost === "number" && d.usage.cost > 0) {
-      const nextCost = Number(((session.current.governance?.totalCostUsd ?? 0) + d.usage.cost).toFixed(4));
-      session.current.governance = { ...(session.current.governance ?? {}), totalCostUsd: nextCost };
-      save(session.current);
+    const advisory = other ? loadAdvisoryState(p.id, p.cwd) : session.advisoryGrant;
+    const advisor = !entry && d.name ? advisory?.members.get(d.name) : undefined;
+    const state = advisor?.status === 'dispatched' && advisor.taskId === d.taskId ? advisor : undefined;
+    const revision = entry?.dispatchedAtRevision ?? state?.dispatchedAtRevision;
+    const stale = revision !== undefined && revision < (p.decisionRevision ?? 0);
+    if (d.taskId && (entry || advisor?.taskId === d.taskId)) session.dispatchOwners.delete(d.taskId);
+    if (entry) {
+      entry.status = stale ? 'stale_report' : ok ? 'reported' : 'aborted';
+    }
+    const cost = d.usage?.cost ?? 0;
+    if (cost > 0) {
+      const totalCostUsd = Number(((p.governance?.totalCostUsd ?? 0) + cost).toFixed(4));
+      p.governance = { ...p.governance, totalCostUsd };
+    }
+    if (stale && !entry && d.name && d.taskId) {
+      (p.dispatches ??= []).push({ member: d.name, taskId: d.taskId, dispatchedAtRevision: revision, status: 'stale_report' });
+    }
+    if (entry || stale || cost > 0) save(p);
+    if (advisory && state) {
+      state.status = stale ? 'stale_report' : ok ? 'reported' : 'aborted';
+      if (!stale && d.text && d.name) state.extracted = extractReportLedger(d.name, d.text);
+      saveAdvisoryState(p.id, advisory);
+    }
+    if (other) return;
+    if (stale) {
+      pi.sendMessage({ customType: 'pi-plan-stale-report', display: true, details: { taskId: d.taskId, dispatchedAtRevision: revision },
+        content: `stale_report：${d.name} / ${d.taskId} 基于 v${revision}，当前 v${p.decisionRevision}。过时参考，不计通过，请按当前决定独立复验。`,
+      }, { triggerTurn: false, deliverAs: 'followUp' });
+      return;
     }
     if (session.current && session.deepReviewGrant && d.reviewVerdict) {
       const gov = resolveGovernancePolicy(session.current);
@@ -183,13 +224,6 @@ export function registerWarpEvents(runtime: PlanRuntime) {
         },
         { triggerTurn: false, deliverAs: "followUp" },
       );
-    }
-    if (!session.advisoryGrant) return;
-    const state = d.name ? session.advisoryGrant.members.get(d.name) : undefined;
-    if (state?.status === "dispatched" && state.taskId === d.taskId) {
-      state.status = ok ? "reported" : "aborted";
-      if (d.text && d.name) state.extracted = extractReportLedger(d.name, d.text);
-      if (session.current) saveAdvisoryState(session.current.id, session.advisoryGrant);
     }
   });
   pi.events.on(PI_EVENTS.WARP_ABORTED, data => {

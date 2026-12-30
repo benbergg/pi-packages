@@ -167,6 +167,105 @@ test("订单查询改用原表：核销取消项、重开后端、保留展示�
   assert.equal(load(p.id).decisionRevision, 3);
 });
 
+async function orderTeam(t) {
+  const f = await setupSession(t, { withWarp: false });
+  const p = create('订单查询时间格式', f.cwd, 'local');
+  save(p);
+  await f.session.prompt(`/plan resume ${p.id}`);
+  f.answers.push('确认并执行');
+  const r = await call(f, { request: {
+    action: 'propose', lightweight: true, scope: '前后端实现与主控联调', collaboration: true,
+    milestones: ['前端展示', '后端查询', '时间字段联调'], integrationMilestones: ['时间字段联调'],
+    memberTargets: [{ member: 'web', targetMilestones: ['前端展示'] }, { member: 'api', targetMilestones: ['后端查询'] }],
+  } });
+  assert.equal(r.error, false, r.text);
+  assert.equal(load(p.id).status, 'executing');
+  const emit = (event, name, taskId, fields) => f.eventBus.emit(event, { protocolVersion: PROTOCOL_VERSION, name, taskId, ...fields });
+  const dispatch = (name, taskId) => emit(PI_EVENTS.WARP_DISPATCHED, name, taskId, { mode: 'worktree' });
+  const report = (name, taskId, text) => emit(PI_EVENTS.WARP_REPORTED, name, taskId, { status: '已回报', progress: { state: 'completed', summary: text }, text });
+  return { f, current: () => load(p.id), dispatch, report };
+}
+
+test('成员均成功但时间格式不一致：不能由回报或遗留说明替代主控联调', async t => {
+  const { f, current, dispatch, report } = await orderTeam(t);
+  dispatch('web', 'web-1');
+  dispatch('api', 'api-1');
+  report('web', 'web-1', '按 ISO 8601 字符串渲染通过');
+  report('api', 'api-1', '返回 Unix 秒数通过');
+  assert.deepEqual(current().dispatches.map(d => [d.status, d.targetMilestones]), [['reported', ['前端展示']], ['reported', ['后端查询']]]);
+  assert.equal(current().milestones.some(m => m.evidence), false);
+  const verify = fields => call(f, { action: 'verify', ...fields });
+  const members = await verify({ results: [{ index: 1, evidence: '前端样例测试通过' }, { index: 2, evidence: '后端单测通过' }] });
+  assert.equal(members.error, false, members.text);
+  assert.match(summary(current()), /时间字段联调（主控独立集成验证）/);
+  const gap = async () => {
+    const result = await call(f, { action: 'accept', gapNotes: { 时间字段联调: '两人均成功' } });
+    assert.equal(result.error, true);
+    assert.match(result.text, /集成验证缺口.*时间字段联调.*主控独立 verify/);
+    assert.equal(current().status, 'executing');
+  };
+  await gap();
+  const unsupported = await verify({ index: 3, evidence: '成员均已完成' });
+  assert.equal(unsupported.error, true);
+  assert.match(unsupported.text, /主控须独立 verify/);
+  const claimed = await verify({ index: 3, evidence: '成员成功', evidenceType: 'tool_output', toolRef: 'warp:api-1' });
+  assert.match(claimed.text, /成员回报不能作为验证证据/);
+  const failed = await verify({ index: 3, outcome: 'failed', evidence: '实际响应为 Unix 秒，前端期望 ISO 8601' });
+  assert.equal(failed.error, false, failed.text);
+  await gap();
+  const passed = await verify({ index: 3, evidenceType: 'tool_output', toolRef: 'npm run e2e', evidence: '实际请求按 ISO 8601 返回，页面时区与历史订单一致' });
+  assert.equal(passed.error, false, passed.text);
+  assert.equal(current().status, 'acceptance_pending');
+  const accepted = await call(f, { action: 'accept' });
+  assert.equal(accepted.error, false, accepted.text);
+  assert.match(f.panels.at(-1), /时间字段联调（主控独立集成验证）/);
+});
+
+test('设计变更后的在途旧回报按任务号隔离，不能作为当前通过证据', async t => {
+  const { f, current, dispatch, report } = await orderTeam(t);
+  dispatch('api', 'old');
+  const changed = await call(f, { action: 'replan', target: 'design', affected: ['后端查询'], next: '改用原表' });
+  assert.equal(changed.error, false, changed.text);
+  assert.equal(current().decisionRevision, 1);
+  report('api', 'old', '索引表版本测试通过');
+  const p = current();
+  assert.equal(p.status, 'planning');
+  assert.deepEqual(p.dispatches, [{ member: 'api', taskId: 'old', dispatchedAtRevision: 0, targetMilestones: ['后端查询'], status: 'stale_report' }]);
+  assert.match(summary(p), /stale_report.*过时参考，不计通过/);
+  assert.equal(p.milestones.some(m => m.evidence), false);
+});
+
+test('局部重议保留授权，同一成员新旧派工乱序回报，批量验证不得引用过时任务', async t => {
+  const { f, current, dispatch, report } = await orderTeam(t);
+  dispatch('api', 'first');
+  const change = await call(f, { action: 'replan', target: 'patch', affected: ['后端查询'], next: '修正格式化逻辑' });
+  assert.equal(change.error, false, change.text);
+  dispatch('api', 'second');
+  report('api', 'second', '新版完成');
+  report('api', 'first', '旧版完成');
+  assert.deepEqual(current().dispatches.map(d => [d.dispatchedAtRevision, d.status]), [[0, 'stale_report'], [1, 'reported']]);
+  const result = await call(f, { action: 'verify', results: [{ index: 1, evidence: '样例通过' }, { index: 2, evidence: '旧版完成', toolRef: 'first' }] });
+  assert.equal(result.error, true);
+  assert.match(result.text, /stale_report/);
+  assert.equal(current().milestones.some(m => m.evidence), false);
+});
+
+test('切换聚焦后回报和费用归还原规划，不污染新任务', async t => {
+  const { f, current, dispatch } = await orderTeam(t);
+  dispatch('web', 'in-flight');
+  const second = create('无关任务', f.cwd, 'local');
+  save(second);
+  await f.session.prompt(`/plan resume ${second.id}`);
+  const snap = {};
+  f.eventBus.emit(PI_EVENTS.PLAN_SNAPSHOT, snap);
+  assert.equal(snap.plan.id, second.id);
+  const before = load(second.id);
+  f.eventBus.emit(PI_EVENTS.WARP_REPORTED, { name: 'web', taskId: 'in-flight', status: '已回报', usage: { cost: 0.25 } });
+  assert.equal(current().dispatches[0].status, 'reported');
+  assert.equal(current().governance.totalCostUsd, 0.25);
+  assert.deepEqual(load(second.id), before);
+});
+
 function mockTurns(session, turns) {
   let i = 0;
   session.agent.streamFunction = () => {
