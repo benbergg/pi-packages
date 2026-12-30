@@ -18,9 +18,8 @@ import {
   capabilityGrantSchema,
   formatCapabilityGrant,
   governanceMetricsSchema,
-  resolveGovernancePolicy,
-} from "./governance.ts";
-import { isPlanStale, pendingDocs } from "./quality.ts";
+  classifyGrant,
+} from "./capability.ts";
 
 export const kinds = [
   "research",
@@ -106,6 +105,7 @@ export const docImpact = Type.Union([
   Type.Object({ docPath: text, sections: Type.Array(text, { minItems: 1, uniqueItems: true }), milestones: Type.Optional(Type.Array(text, { minItems: 1 })) }, { additionalProperties: false }),
 ]);
 const schema = Type.Object({
+  decisionRevision: Type.Optional(Type.Integer({ minimum: 0 })),
   changes: Type.Optional(Type.Array(Type.Object({
     target: Type.Enum(["patch", "plan", "design"]), reason: text,
     affected: Type.Array(text), added: Type.Array(text), dropped: Type.Array(text),
@@ -325,6 +325,19 @@ export function writable(p: Plan) {
 export function reopen(m: Plan["milestones"][number]): Plan["milestones"][number] {
   return { name: m.name, observation: m.evidence ?? m.observation };
 }
+export function pendingDocs(p: Plan) {
+  return p.changes?.flatMap(c => c.pending) ?? [];
+}
+
+/**
+ * Returns true if the plan was written against an older revision of design (or marked stale on import).
+ */
+export function isPlanStale(p: Plan): boolean {
+  if (p.planStale || pendingDocs(p).length) return true;
+  if (!p.documents.plan || p.designVersion === undefined) return false;
+  return p.planDesignVersion === undefined || p.planDesignVersion < p.designVersion;
+}
+
 export function canApprove(p: Plan) {
   return p.status === "approval_pending" && !p.questions.length && p.milestones.length > 0 && !isPlanStale(p);
 }
@@ -418,6 +431,73 @@ export function needsDesign(p: Plan) {
 export function hasCurrentProposal(p: Plan) {
   return !needsDesign(p) && p.status !== "plan_drafting" && p.status !== "plan_ready";
 }
+interface TaskSession {
+  current?: Pick<Plan, "id">;
+  cwd: string;
+  executing: boolean;
+  grant?: { cwd: string; collaboration: boolean; grantSpec?: Plan["grantSpec"] };
+}
+
+type ReadModel<T> = { readonly [K in keyof T]: ReadModel<T[K]> };
+export type TaskReadModel = ReadModel<ReturnType<typeof taskFacts>>;
+
+export function projectTaskReadModel(p: Plan, session?: TaskSession): TaskReadModel {
+  return taskFacts(p, session);
+}
+
+// 只投影当前事实；不从历史执行状态恢复授权，也不把 next 文案当作动作依据。
+function taskFacts(p: Plan, session?: TaskSession) {
+  const focused = session?.current?.id === p.id;
+  const executing = focused && session.executing;
+  const grant = executing && session.grant?.cwd === session.cwd ? session.grant : undefined;
+  const verified = p.milestones.filter(m => m.evidence);
+  const gaps = p.milestones.filter(m => !m.evidence);
+  const designPending = p.status === "design_pending";
+  const awaitingAcceptance = p.status === "acceptance_pending";
+  const implementing = p.status === "executing";
+  const proposal = p.status === "approval_pending";
+  const stale = isPlanStale(p);
+  const ready = canStart(p) || canResumeReviewFix(p);
+  const confirmOnly = canApprove(p) && !gaps.length;
+  function deliverableKind(): "research" | "design" | "plan" | "implementation" {
+    if (p.hasExecuted || implementing || p.status === "ready" || (p.milestones.length && !p.documents.plan)) return "implementation";
+    if (designPending) return "design";
+    if (p.documents.plan || p.status === "plan_drafting" || p.status === "plan_ready") return "plan";
+    return p.documents.design ? "design" : "research";
+  }
+  function nextAction() {
+    if (!writable(p)) return "none";
+    if (p.questions.length) return "resolve_questions";
+    if (designPending) return "confirm_design";
+    if (stale || p.pendingFeedback || p.pendingRevision) return "revise";
+    if (confirmOnly) return "confirm_plan";
+    if (grant && (!awaitingAcceptance || p.codeAccepted)) return "execute";
+    if (awaitingAcceptance) return "accept";
+    if (proposal || ready) return "request_execution";
+    if (p.status === "plan_ready") return "propose";
+    if (p.status === "plan_drafting") return "draft_plan";
+    return "plan";
+  }
+  return {
+    id: p.id, deliverableKind: deliverableKind(), next: nextAction(), phase: phase(p), writable: writable(p),
+    commitment: {
+      goal: p.goal, originalGoal: p.originalGoal, decisions: p.decisions, questions: p.questions,
+      decisionRevision: p.decisionRevision ?? 0, documents: p.documents, designPending, stale,
+      pendingFeedback: p.pendingFeedback, pendingRevision: p.pendingRevision,
+      depth: p.depth, workflow: p.workflow, mode: p.charter?.mode, scope: p.scope, grantSpec: p.grantSpec,
+    },
+    execution: {
+      executing, grant, scope: grant ? p.scope : undefined,
+      ready, confirmOnly,
+    },
+    delivery: {
+      verified, gaps, acceptedGaps: p.acceptedGaps ?? [], gapNotes: p.gapNotes,
+      awaitingAcceptance, implementing, canAggregate: p.status === "planning" || awaitingAcceptance,
+      completed: p.status === "completed", hasMilestones: p.milestones.length > 0,
+    },
+  } as const;
+}
+
 function trimSummaryEvidence(value: string, max = 180): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
@@ -524,7 +604,7 @@ export function summary(p: Plan) {
     p.charter?.successCriteria?.length && `立项成功指标：${p.charter.successCriteria.join("；")}`,
     p.charter?.killCriteria?.length && `止损线：${p.charter.killCriteria.join("；")}`,
     p.charter?.verdict && `采纳结论：${formatAdoptionVerdict(p.charter.verdict)}${p.charter.verdictNote ? `（${p.charter.verdictNote}）` : ""}`,
-    `${phase(p)} · ${isBugfix(p) ? "Bugfix · " : ""}${depthLabels[p.depth]} · ${resolveGovernancePolicy(p).label} · ${p.taskId ?? p.storage} · ${p.cwd}`,
+    `${phase(p)} · ${isBugfix(p) ? "Bugfix · " : ""}${depthLabels[p.depth]} · ${classifyGrant(p).label} · ${p.taskId ?? p.storage} · ${p.cwd}`,
     ...p.decisions.map((x) => "已定：" + x),
     ...p.questions.map((x) => "待定：" + x),
     ...childLines,

@@ -54,7 +54,7 @@ import {
   atomic,
   awaitDesignApproval,
   hasCurrentProposal,
-  canResumeReviewFix, canApprove,
+  canResumeReviewFix, projectTaskReadModel,
   canStart,
   childrenOf,
   childResults,
@@ -84,6 +84,7 @@ import {
   type ReviewStage,
   type Workflow,
 } from "../src/state.ts";
+import { acceptance, acceptanceFacts, designConfirmation, directCompletion, executionAuthorization, executionReadiness, formalPlanRequirement } from "../src/actions.ts";
 import { createChoices } from "../src/choice.ts";
 import { acceptanceHint, executionHandoff, record, recordSchema, reviewOnly, verifiedSummary } from "../src/record.ts";
 import { confirmsDesign, designConfirmationWithNote, executionRequestWithNote, explicit, instructions, readOnly } from "../src/policy.ts";
@@ -160,9 +161,9 @@ function allowsResearchTool(granted: Set<string>, name: string) {
   return false;
 }
 const teamNotice = "含成员协作：可开 Tab、建工作树、派工和沟通，主控可按授权范围将预览选定的文件写入主工作区，可能产生额外模型费用。共享目录只读，独立工作树可开发。按任务阶段和工具类别授权，不隔离 Shell、绝对路径、网络或费用。";
-const l3ReviewRequired = 'L3 范围须先提交正式实施计划审核，未授权。请重议计划，涉及安全或契约变更先确认设计。';
-function requiresFormalPlan(p: Plan, grantSpec: CapabilityGrant | undefined) {
-  return !p.documents.plan && resolveGovernancePolicy({ ...p, grantSpec }).tier === 'L3';
+function checkFormalPlan(p: Plan, grantSpec: CapabilityGrant | undefined) {
+  const result = formalPlanRequirement(projectTaskReadModel(p), grantSpec);
+  if (!result.allowed) throw new Error(result.reason);
 }
 
 function executionTitle(
@@ -172,7 +173,7 @@ function executionTitle(
   collaboration = p.collaboration,
   grantSpec: CapabilityGrant | undefined = p.grantSpec,
 ) {
-  if (requiresFormalPlan(p, grantSpec)) throw new Error(l3ReviewRequired);
+  checkFormalPlan(p, grantSpec);
   const grantLine = grantSpec ? `结构化权限边界：${formatCapabilityGrant(grantSpec)}` : undefined;
   return [`执行计划 · ${label(p)}`, `工作目录：${cwd}`, `范围与影响：${scope}`, ...(grantLine ? [grantLine] : []), ...(collaboration ? [teamNotice] : []),
     ...proposalLines(p)].join("\n");
@@ -193,9 +194,10 @@ function proposalLines(p: Plan) {
     ...(p.milestones.every(m => m.evidence) ? ['确认后直接待验收，不授予写权限'] : [])];
 }
 function ready(p: Plan) {
-  if (!writable(p)) throw new Error(`当前规划${phase(p)}，不可继续执行或改写；如需补修请先使用 /plan reopen 退回待验收或新建规划`);
-  if (p.status === "design_pending") throw new Error(`请先确认技术方案。${p.next}`);
-  if (!canStart(p) && !canResumeReviewFix(p)) throw new Error("请先解决待决问题并提交包含未完成里程碑的实施计划");
+  const task = projectTaskReadModel(p);
+  const result = executionReadiness(task);
+  if (!result.allowed) throw new Error(result.reason + (result.next === "confirm_design" ? p.next : ""));
+  return task;
 }
 
 export default function planExtension(pi: ExtensionAPI) {
@@ -737,7 +739,8 @@ export default function planExtension(pi: ExtensionAPI) {
     return entry;
   }
   function approveDesign(ctx: ExtensionContext, p: Plan, message: string, note?: string) {
-    if (!p.documents.design || p.questions.length) throw new Error("请先保存技术方案并解决待决问题");
+    const result = designConfirmation(projectTaskReadModel(p));
+    if (!result.allowed) throw new Error(result.reason);
     researchGrant = undefined;
     advisoryGrant = undefined;
     clearAdvisoryState(p.id);
@@ -751,8 +754,7 @@ export default function planExtension(pi: ExtensionAPI) {
     return !skipCompact && prepareStage(ctx, message);
   }
   function approvePlan(ctx: ExtensionContext, p: Plan) {
-    ready(p);
-    if (canApprove(p) && p.milestones.every(m => m.evidence)) {
+    if (ready(p).execution.confirmOnly) {
       const approved = structuredClone(p);
       recordReview(approved, 'plan', 'approved');
       grant = undefined;
@@ -776,17 +778,15 @@ export default function planExtension(pi: ExtensionAPI) {
     grantSpec: CapabilityGrant | undefined = source === 'dialog' ? undefined : get().grantSpec,
   ) {
     const p = get();
-    ready(p);
-    if (canApprove(p) && p.milestones.every(m => m.evidence)) {
-      approvePlan(ctx, p);
-      ctx.ui.notify('计划已确认，无剩余工作，进入待验收，未授予写权限。', 'info');
+    const result = executionAuthorization(projectTaskReadModel(p), scope, grantSpec);
+    if (!result.allowed) {
+      if (result.next === "accept") {
+        approvePlan(ctx, p);
+        ctx.ui.notify(result.reason, 'info');
+      } else if (result.next === "provide_scope") pi.sendUserMessage(result.reason);
+      else throw new Error(result.reason + (result.next === "confirm_design" ? p.next : ""));
       return true;
     }
-    if (!scope || reviewOnly(scope)) {
-      pi.sendUserMessage("当前计划尚未说明范围与影响，保持只读。请用 plan_record request_execution 提供 scope，请用户核对后再实施。");
-      return true;
-    }
-    if (requiresFormalPlan(p, grantSpec)) throw new Error(l3ReviewRequired);
     if (p.storage === "wiki" && p.taskId) requireWiki(pi);
     const firstExecution = !p.hasExecuted;
     const next = structuredClone(p);
@@ -1489,24 +1489,11 @@ export default function planExtension(pi: ExtensionAPI) {
         if (gateBlockedThisTurn) throw new Error("本轮已暂缓或仅通过代码验收，不再发起验收。");
         let p = get();
         const children = childResults(p);
-        if (children.pending.length) throw new Error(`子规划尚未验收：${children.pending.join('、')}`);
-        const aggregate = children.lines.length > 0 && !p.milestones.length;
-        if (aggregate && (p.questions.length || p.pendingFeedback || p.pendingRevision || isPlanStale(p) || !['planning', 'acceptance_pending'].includes(p.status)))
-          throw new Error('父规划仍有未完成的确认或修订，不能结项');
-        const researchOnly = aggregate || (!p.milestones.length && !p.questions.length &&
-          (Boolean(p.documents.research) || Boolean(p.documents.report) || p.status === "acceptance_pending"));
-        const ownGaps = p.milestones.filter(m => !m.evidence).map(m => m.name);
-        const gaps = [...ownGaps, ...children.gaps.map(g => g.name)];
+        const facts = acceptanceFacts(projectTaskReadModel(p, { current, executing, grant, cwd: ctx.cwd }), children);
+        const eligibility = acceptance(facts, u.gapNotes);
+        if (!eligibility.allowed) throw new Error(eligibility.reason);
+        const { aggregate, researchOnly, gaps, partial } = facts;
         const gapNotes = children.gaps.length ? { ...u.gapNotes, ...Object.fromEntries(children.gaps.map(g => [g.name, g.note])) } : u.gapNotes;
-        const partial = gaps.length > 0 && (aggregate || p.status === 'acceptance_pending' || (executing && p.status === 'executing'));
-        if (!researchOnly) {
-          if (p.pendingFeedback || p.questions.length || isPlanStale(p)) throw new Error('仍有反馈、待决问题或文档未同步，请先处理');
-          const missing = p.milestones.filter(m => !m.evidence && m.outcome !== 'failed' && m.outcomeSource !== 'verify');
-          if (missing.length) throw new Error('先完成全部里程碑验证，待复验：' + missing.map(m => m.name).join('、'));
-          for (const name of ownGaps) if (!u.gapNotes?.[name]?.trim()) throw new Error(`请用 gapNotes 说明 ${name} 的影响与后续处理`);
-        }
-        if (!researchOnly && ((!partial && p.status !== "acceptance_pending") || !p.milestones.length))
-          throw new Error("先完成全部里程碑验证，再发起验收");
         const currentFp = researchOnly ? undefined : computeWorkspaceDiffFingerprint(ctx.cwd);
         const stale = findStaleVerifiedMilestones(p, currentFp);
         if (stale.length) throw new Error(`验证后代码已变：${stale.join('、')}。请补验，或 verify(reuse) 说明无关依据`);
@@ -1904,7 +1891,7 @@ export default function planExtension(pi: ExtensionAPI) {
       }
       if (u.action === 'propose') {
         if (gateBlockedThisTurn) throw new Error('本轮已暂缓，不再提交或请求执行。');
-        if (requiresFormalPlan(get(), u.grantSpec)) throw new Error(l3ReviewRequired);
+        checkFormalPlan(get(), u.grantSpec);
         await checkDocumentCoverage(ctx, get());
       }
       if (u.action === "propose" && !u.lightweight) {
@@ -2510,7 +2497,8 @@ export default function planExtension(pi: ExtensionAPI) {
         return;
       }
       if (p.status === "approval_pending" && canStart(p)) {
-        if (requiresFormalPlan(p, p.grantSpec)) return ctx.ui.notify(l3ReviewRequired, 'warning');
+        const requirement = formalPlanRequirement(projectTaskReadModel(p), p.grantSpec);
+        if (!requirement.allowed) return ctx.ui.notify(requirement.reason, 'warning');
         const title = [
           `${p.documents.plan ? '实施计划评审' : '核对执行范围'} · ${label(p)}`,
           p.documents.plan,
@@ -2548,7 +2536,8 @@ export default function planExtension(pi: ExtensionAPI) {
         return;
       }
       if ((p.status === "ready" && canStart(p)) || (p.status === "executing" && !executing && (canStart(p) || canResumeReviewFix(p)))) {
-        if (requiresFormalPlan(p, p.grantSpec)) return ctx.ui.notify(l3ReviewRequired, 'warning');
+        const requirement = formalPlanRequirement(projectTaskReadModel(p), p.grantSpec);
+        if (!requirement.allowed) return ctx.ui.notify(requirement.reason, 'warning');
         if (p.scope) {
           const choice = await choose(ctx, executionTitle(p, ctx.cwd, p.scope), ["开始执行", "暂不执行"], "permission");
           if (choice !== "开始执行" || current !== p || !ctx.isIdle()) return;
@@ -3157,8 +3146,9 @@ export default function planExtension(pi: ExtensionAPI) {
             break;
           }
           case "done": {
-            if (p.status !== 'completed' && (p.status === 'acceptance_pending' || p.milestones.length || childResults(p).lines.length)) {
-              pi.sendUserMessage("调用 plan_record accept 发起验收与结项。");
+            const completion = directCompletion(projectTaskReadModel(p), () => childResults(p).lines.length > 0);
+            if (!completion.allowed) {
+              pi.sendUserMessage(completion.reason);
               break;
             }
             if (p.status !== "completed") update(ctx, { ...p, status: "completed", next: "" });

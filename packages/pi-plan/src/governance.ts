@@ -1,51 +1,9 @@
 import { isAbsolute, relative, resolve } from "node:path";
-import { Type, type Static } from "typebox";
 import type { PocRedline, ReviewIssue, ReviewVerdict } from "../../pi-protocol/index.ts";
-import { isSensitivePath } from "./risk.ts";
 import type { Plan } from "./state.ts";
-
-export type GovernanceTier = "L1" | "L2" | "L3";
-
-export const capabilityGrantSchema = Type.Object(
-  {
-    writeGlobs: Type.Optional(
-      Type.Array(Type.String({ pattern: "\\S" }), {
-        minItems: 1,
-        description: "允许写入/编辑的相对路径前缀或 glob（如 packages/vortex-bench/**）",
-      }),
-    ),
-    forbiddenPaths: Type.Optional(
-      Type.Array(Type.String({ pattern: "\\S" }), {
-        minItems: 1,
-        description: "显式禁止写入的相对路径前缀或 glob（如 packages/mcp/**）",
-      }),
-    ),
-    allowBash: Type.Optional(Type.Boolean({ description: "是否允许执行 Bash 命令，默认 true" })),
-    externalPolicy: Type.Optional(
-      Type.Enum(["none", "readonly", "budgeted"] as const, {
-        description: "外部工具/网络外发策略：none（禁止非只读外部工具）、readonly（仅只读）、budgeted（按预算放行）",
-      }),
-    ),
-    maxExternalCalls: Type.Optional(Type.Integer({ minimum: 0, description: "允许的外部模型/接口调用上限" })),
-    maxCostUsd: Type.Optional(Type.Number({ minimum: 0, description: "允许的最高成本上限（美元）" })),
-  },
-  { additionalProperties: false },
-);
-
-export type CapabilityGrant = Static<typeof capabilityGrantSchema>;
-
-export const governanceMetricsSchema = Type.Object(
-  {
-    replanCount: Type.Optional(Type.Integer({ minimum: 0 })),
-    autoReviewCount: Type.Optional(Type.Integer({ minimum: 0 })),
-    replanDesignReviewCount: Type.Optional(Type.Integer({ minimum: 0 })),
-    totalCostUsd: Type.Optional(Type.Number({ minimum: 0 })),
-    budgetWarned: Type.Optional(Type.Boolean()),
-  },
-  { additionalProperties: false },
-);
-
-export type GovernanceMetrics = Static<typeof governanceMetricsSchema>;
+import { classifyGrant, type CapabilityGrant, type GovernanceTier } from "./capability.ts";
+export { capabilityGrantSchema, governanceMetricsSchema, formatCapabilityGrant,
+  type CapabilityGrant, type GovernanceMetrics, type GovernanceTier } from "./capability.ts";
 
 export interface GovernancePolicy {
   tier: GovernanceTier;
@@ -66,14 +24,6 @@ export interface GovernancePolicy {
 
 const POC_REDLINES = new Set<PocRedline>(["distorts_result", "unauthorized_egress_or_cost", "breaks_prod"]);
 
-function touchesSensitiveGrantPath(grant?: CapabilityGrant): boolean {
-  if (!grant?.writeGlobs?.length) return false;
-  return grant.writeGlobs.some((pattern) => {
-    const cleaned = pattern.replace(/\*+/g, "").replace(/\/+$/, "");
-    return cleaned ? isSensitivePath(cleaned) : false;
-  });
-}
-
 /**
  * Resolves deterministic risk-tiered governance level from plan charter, depth, and capability grant.
  * - L1 (轻量/实验): depth=轻量 or charter.mode in (poc, watch) unless explicitly escalated to L3
@@ -81,13 +31,10 @@ function touchesSensitiveGrantPath(grant?: CapabilityGrant): boolean {
  * - L2 (标准研发): default
  */
 export function resolveGovernancePolicy(p: Pick<Plan, "depth" | "charter" | "grantSpec" | "workflow">): GovernancePolicy {
-  const isSensitive = touchesSensitiveGrantPath(p.grantSpec);
-  const isBudgetedExternal = p.grantSpec?.externalPolicy === "budgeted";
-
-  if (p.depth === "deep" || isSensitive || (isBudgetedExternal && p.charter?.mode !== "poc")) {
+  const level = classifyGrant(p);
+  if (level.tier === "L3") {
     return {
-      tier: "L3",
-      label: "L3 生产高危",
+      ...level,
       maxDesignPlanReviews: 4,
       maxReplanDesignReviews: 2,
       allowReplanAutoReview: true,
@@ -97,12 +44,10 @@ export function resolveGovernancePolicy(p: Pick<Plan, "depth" | "charter" | "gra
     };
   }
 
-  if (p.depth === "light" || p.charter?.mode === "poc" || p.charter?.mode === "watch") {
-    const isBugfixLight = p.workflow === "bugfix" && p.depth === "light";
+  if (level.tier === "L1") {
     const isLight = p.depth === "light";
     return {
-      tier: "L1",
-      label: isBugfixLight ? "L1 轻量修复" : isLight ? "L1 轻量改动" : "L1 实验/PoC",
+      ...level,
       maxDesignPlanReviews: isLight ? 0 : 1,
       maxReplanDesignReviews: 0,
       allowReplanAutoReview: false,
@@ -113,8 +58,7 @@ export function resolveGovernancePolicy(p: Pick<Plan, "depth" | "charter" | "gra
   }
 
   return {
-    tier: "L2",
-    label: "L2 标准研发",
+    ...level,
     maxDesignPlanReviews: 3,
     maxReplanDesignReviews: 1,
     allowReplanAutoReview: true,
@@ -205,26 +149,6 @@ export function checkWriteCapability(
     }
   }
   return undefined;
-}
-
-export function formatCapabilityGrant(grant?: CapabilityGrant): string {
-  if (!grant) return "";
-  const parts: string[] = [];
-  if (grant.writeGlobs?.length) parts.push(`写入白名单：${grant.writeGlobs.join("、")}`);
-  if (grant.forbiddenPaths?.length) parts.push(`禁止路径：${grant.forbiddenPaths.join("、")}`);
-  if (grant.allowBash === false) parts.push("Bash：禁止");
-  if (grant.externalPolicy) {
-    const extLabel =
-      grant.externalPolicy === "none"
-        ? "禁止非只读外发"
-        : grant.externalPolicy === "readonly"
-          ? "仅只读外部工具"
-          : "按预算外发";
-    parts.push(`外发策略：${extLabel}`);
-  }
-  if (grant.maxExternalCalls !== undefined) parts.push(`外部调用上限：${grant.maxExternalCalls}`);
-  if (grant.maxCostUsd !== undefined) parts.push(`预算上限：$${grant.maxCostUsd.toFixed(2)}`);
-  return parts.join(" ｜ ");
 }
 
 export interface GovernanceBudgetStatus {

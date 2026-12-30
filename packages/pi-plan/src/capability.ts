@@ -1,0 +1,110 @@
+import { Type, type Static } from "typebox";
+import type { Plan } from "./state.ts";
+
+export type GovernanceTier = "L1" | "L2" | "L3";
+
+export const capabilityGrantSchema = Type.Object(
+  {
+    writeGlobs: Type.Optional(
+      Type.Array(Type.String({ pattern: "\\S" }), {
+        minItems: 1,
+        description: "允许写入/编辑的相对路径前缀或 glob（如 packages/vortex-bench/**）",
+      }),
+    ),
+    forbiddenPaths: Type.Optional(
+      Type.Array(Type.String({ pattern: "\\S" }), {
+        minItems: 1,
+        description: "显式禁止写入的相对路径前缀或 glob（如 packages/mcp/**）",
+      }),
+    ),
+    allowBash: Type.Optional(Type.Boolean({ description: "是否允许执行 Bash 命令，默认 true" })),
+    externalPolicy: Type.Optional(
+      Type.Enum(["none", "readonly", "budgeted"] as const, {
+        description: "外部工具/网络外发策略：none（禁止非只读外部工具）、readonly（仅只读）、budgeted（按预算放行）",
+      }),
+    ),
+    maxExternalCalls: Type.Optional(Type.Integer({ minimum: 0, description: "允许的外部模型/接口调用上限" })),
+    maxCostUsd: Type.Optional(Type.Number({ minimum: 0, description: "允许的最高成本上限（美元）" })),
+  },
+  { additionalProperties: false },
+);
+
+export type CapabilityGrant = Static<typeof capabilityGrantSchema>;
+
+export const governanceMetricsSchema = Type.Object(
+  {
+    replanCount: Type.Optional(Type.Integer({ minimum: 0 })),
+    autoReviewCount: Type.Optional(Type.Integer({ minimum: 0 })),
+    replanDesignReviewCount: Type.Optional(Type.Integer({ minimum: 0 })),
+    totalCostUsd: Type.Optional(Type.Number({ minimum: 0 })),
+    budgetWarned: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+
+export type GovernanceMetrics = Static<typeof governanceMetricsSchema>;
+
+const SENSITIVE_PATTERNS: readonly RegExp[] = [
+  /(?:^|[/_.-])(?:auth|oauth|login|session|permission|rbac|acl)(?:[/_.-]|$)/i,
+  /(?:^|[/_.-])(?:pay|payment|billing|checkout|invoice|price|wallet|ledger)(?:[/_.-]|$)/i,
+  /(?:^|[/_.-])(?:migrations?|schema|ddl)(?:[/_.-]|$)/i,
+  /(?:^|[/_.-])(?:secrets?|credentials?|keystore|vault|token)(?:[/_.-]|$)/i,
+  /(?:^|\/)\.github\//i,
+  /(?:^|\/)\.env(?:\.|$)/i,
+  /(?:^|\/)(?:deploy|k8s|helm|terraform|infra|factory)\//i,
+  /\.sql$/i,
+];
+
+export function isSensitivePath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return SENSITIVE_PATTERNS.some((re) => re.test(normalized));
+}
+
+function touchesSensitiveGrantPath(grant?: CapabilityGrant): boolean {
+  if (!grant?.writeGlobs?.length) return false;
+  return grant.writeGlobs.some((pattern) => {
+    const cleaned = pattern.replace(/\*+/g, "").replace(/\/+$/, "");
+    return cleaned ? isSensitivePath(cleaned) : false;
+  });
+}
+
+export function classifyGrant(p: Pick<Plan, "depth" | "workflow" | "charter" | "grantSpec">): {
+  tier: GovernanceTier;
+  label: string;
+} {
+  const isSensitive = touchesSensitiveGrantPath(p.grantSpec);
+  const isBudgetedExternal = p.grantSpec?.externalPolicy === "budgeted";
+
+  if (p.depth === "deep" || isSensitive || (isBudgetedExternal && p.charter?.mode !== "poc")) {
+    return { tier: "L3", label: "L3 生产高危" };
+  }
+  if (p.depth === "light" || p.charter?.mode === "poc" || p.charter?.mode === "watch") {
+    const isBugfixLight = p.workflow === "bugfix" && p.depth === "light";
+    const isLight = p.depth === "light";
+    return {
+      tier: "L1",
+      label: isBugfixLight ? "L1 轻量修复" : isLight ? "L1 轻量改动" : "L1 实验/PoC",
+    };
+  }
+  return { tier: "L2", label: "L2 标准研发" };
+}
+
+export function formatCapabilityGrant(grant?: CapabilityGrant): string {
+  if (!grant) return "";
+  const parts: string[] = [];
+  if (grant.writeGlobs?.length) parts.push(`写入白名单：${grant.writeGlobs.join("、")}`);
+  if (grant.forbiddenPaths?.length) parts.push(`禁止路径：${grant.forbiddenPaths.join("、")}`);
+  if (grant.allowBash === false) parts.push("Bash：禁止");
+  if (grant.externalPolicy) {
+    const extLabel =
+      grant.externalPolicy === "none"
+        ? "禁止非只读外发"
+        : grant.externalPolicy === "readonly"
+          ? "仅只读外部工具"
+          : "按预算外发";
+    parts.push(`外发策略：${extLabel}`);
+  }
+  if (grant.maxExternalCalls !== undefined) parts.push(`外部调用上限：${grant.maxExternalCalls}`);
+  if (grant.maxCostUsd !== undefined) parts.push(`预算上限：$${grant.maxCostUsd.toFixed(2)}`);
+  return parts.join(" ｜ ");
+}

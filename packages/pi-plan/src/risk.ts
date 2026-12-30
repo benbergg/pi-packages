@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isSensitivePath } from "./capability.ts";
+export { isSensitivePath } from "./capability.ts";
 import {
   formatAdoptionMode,
   formatAdoptionVerdict,
@@ -40,24 +42,9 @@ export interface WorkspaceDiffScan {
 
 const HIGH_LINE_THRESHOLD = 400;
 const MAX_UNTRACKED_BYTES = 256 * 1024;
-const SENSITIVE_PATTERNS: readonly RegExp[] = [
-  /(?:^|[/_.-])(?:auth|oauth|login|session|permission|rbac|acl)(?:[/_.-]|$)/i,
-  /(?:^|[/_.-])(?:pay|payment|billing|checkout|invoice|price|wallet|ledger)(?:[/_.-]|$)/i,
-  /(?:^|[/_.-])(?:migrations?|schema|ddl)(?:[/_.-]|$)/i,
-  /(?:^|[/_.-])(?:secrets?|credentials?|keystore|vault|token)(?:[/_.-]|$)/i,
-  /(?:^|\/)\.github\//i,
-  /(?:^|\/)\.env(?:\.|$)/i,
-  /(?:^|\/)(?:deploy|k8s|helm|terraform|infra|factory)\//i,
-  /\.sql$/i,
-];
 const TEST_PATH_RE =
   /(?:^|\/)(?:test|tests|__tests__|spec|specs)\/|\.(?:test|spec)\.[a-z0-9]+$|(?:Test|Tests|Spec)\.(?:java|kt|scala|cs|swift)$|_test\.go$/i;
 const LOW_RISK_EXT_RE = /\.(?:md|markdown|txt|css|scss|less|svg|png|jpe?g|webp|gif|ico)$/i;
-
-export function isSensitivePath(path: string): boolean {
-  const normalized = path.replace(/\\/g, "/");
-  return SENSITIVE_PATTERNS.some((re) => re.test(normalized));
-}
 
 export function isTestPath(path: string): boolean {
   const normalized = path.replace(/\\/g, "/");

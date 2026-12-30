@@ -1,8 +1,4 @@
-import type { Plan } from "./state.ts";
-
-export function pendingDocs(p: Plan) {
-  return p.changes?.flatMap(c => c.pending) ?? [];
-}
+export { pendingDocs, isPlanStale } from "./state.ts";
 
 export interface PlanLintOptions {
   verificationOnly?: boolean;
@@ -89,15 +85,6 @@ function normalize(s: string) {
 export function findMissingMilestones(milestones: readonly string[], planContent: string): string[] {
   const body = normalize(planContent);
   return milestones.filter((name) => !body.includes(normalize(name)));
-}
-
-/**
- * Returns true if the plan was written against an older revision of design (or marked stale on import).
- */
-export function isPlanStale(p: Plan): boolean {
-  if (p.planStale || pendingDocs(p).length) return true;
-  if (!p.documents.plan || p.designVersion === undefined) return false;
-  return p.planDesignVersion === undefined || p.planDesignVersion < p.designVersion;
 }
 
 const statusCodeTokenRe =
