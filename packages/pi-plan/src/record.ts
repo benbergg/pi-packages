@@ -210,10 +210,15 @@ export async function record(
   save: (p: Plan) => void,
 ) {
   if (!writable(p)) throw new Error("已结束的任务不可改写");
+  const replaced = u.decisions && (u.decisions.length !== p.decisions.length ||
+    u.decisions.some((item, i) => normalizeDecisionKey(item) !== normalizeDecisionKey(p.decisions[i])));
   let supersededCount = 0;
   if (u.supersedeDecisions?.length) {
     supersededCount = archiveSupersededDecisions(p, u.supersedeDecisions).length;
   }
+  if (u.action === "replan" || supersededCount || replaced || (u.action === "set_goal" &&
+      (u.goal.trim() !== p.goal || (!u.decisions && p.decisions.some(d => !d.startsWith(`锁定本轮目标：${p.goal}`))))))
+    p.decisionRevision = (p.decisionRevision ?? 0) + 1;
   if (u.decisions) p.decisions = u.decisions;
   if (u.decisionsAppend) {
     const seen = new Set(p.decisions.map(normalizeDecisionKey));
@@ -398,10 +403,16 @@ export async function record(
       const revisions = p.changes?.filter(c => c.target !== 'patch' && !c.proposed) ?? [];
       if (u.dropMilestones?.some(name => !previous.some(m => m.name === name))) throw new Error("dropMilestones 必须引用原里程碑");
       if (u.dropMilestones?.some(name => milestones.includes(name))) throw new Error("dropMilestones 不能包含仍在 milestones 中的名称");
-      if (previous.some(m => m.evidence || m.outcome) && (p.revised || revisions.length) && !u.affected) throw new Error('请明确 affected，无影响传 [] 并说明依据');
       const affected = new Set([...u.affected ?? [], ...revisions.flatMap(c => c.affected)]);
       const dropped = new Set(u.dropMilestones);
-      if (previous.length && (p.revised || revisions.length || dropped.size)) {
+      if (u.affected?.some(name => !previous.some(m => m.name === name))) throw new Error("affected 必须引用原里程碑");
+      if (u.affected?.some(name => dropped.has(name))) throw new Error("affected 与 dropMilestones 不能包含同一里程碑");
+      const missing = previous.filter(m => !milestones.includes(m.name) && !affected.has(m.name) && !dropped.has(m.name));
+      if (missing.length) throw new Error(`请逐项核销原承诺：${missing.map(m => m.name).join('、')}。保留列入 milestones，重开列入 affected，取消列入 dropMilestones 并说明原因。`);
+      if (previous.some(m => m.evidence || m.outcome) && (p.revised || revisions.length) && !u.affected)
+        throw new Error('请明确 affected，无影响传 [] 并说明依据');
+      const added = milestones.filter(n => !previous.some(m => m.name === n));
+      if (revisions.length || (previous.length && (p.revised || affected.size || dropped.size || added.length))) {
         const reason = u.impactReason ?? u.next ?? revisions.at(-1)?.reason;
         if (((!affected.size && previous.some(m => m.evidence || m.outcome)) || dropped.size) && !reason) throw new Error('请用 impactReason 说明沿用或移除依据');
         const change = revisions.at(-1) ?? {
@@ -412,13 +423,10 @@ export async function record(
         if (u.impactReason && revisions.length) change.reason += `；${u.impactReason}`;
         change.affected = [...affected].filter(n => !dropped.has(n));
         change.dropped = [...dropped];
-        change.added = milestones.filter(n => !previous.some(m => m.name === n));
+        change.added = added;
         for (const c of revisions) c.proposed = true;
       }
-      if (u.affected?.some(name => !previous.some(m => m.name === name))) throw new Error("affected 必须引用原里程碑");
-      if (u.affected?.some(name => dropped.has(name))) throw new Error("affected 与 dropMilestones 不能包含同一里程碑");
-      const keptPrevious = previous.map(m => m.name).filter(name => !dropped.has(name));
-      const names = new Set([...milestones, ...keptPrevious]);
+      const names = new Set([...milestones, ...[...affected].filter(name => !dropped.has(name))]);
       p.milestones = [...names].map(name => {
         const old = previous.find(m => m.name === name);
         if (!old) return { name };

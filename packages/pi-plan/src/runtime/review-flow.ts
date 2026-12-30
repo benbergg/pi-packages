@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { readPlanSettings, resolveWikiDocPath } from "../config.ts";
 import { formatCapabilityGrant, openBashWithPaths } from "../governance.ts";
-import { projectTaskReadModel, canStart, needsDesign, recordReview, type Plan, type ReviewStage } from "../state.ts";
+import { changeLines, projectTaskReadModel, canStart, needsDesign, recordReview, type Plan, type ReviewStage } from "../state.ts";
 import { designConfirmation, designDelivery } from "../actions.ts";
 import { designDelivered, executionCandidate, planHandoff, teamNotice } from "./approval.ts";
 import { label, nextReviewRound, output } from "./presentation.ts";
@@ -86,7 +86,7 @@ export function createReviews(runtime: PlanRuntime, approval: ApprovalRuntime) {
       goal: p.goal,
       docPath,
       markdown,
-      scope: stage === "plan" ? [candidate.scope, candidate.grantSpec && formatCapabilityGrant(candidate.grantSpec)].filter(Boolean).join("\n") : scope ?? p.scope,
+      scope: stage === "plan" ? [candidate.scope, candidate.grantSpec && formatCapabilityGrant(candidate.grantSpec), ...changeLines(p)].filter(Boolean).join("\n") : scope ?? p.scope,
       milestones: stage === "plan" ? p.milestones.filter((m) => !m.evidence).map((m) => m.name) : undefined,
       decisions: p.decisions,
       history: p.reviews,

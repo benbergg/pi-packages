@@ -12,7 +12,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { getKeybindings } from "@earendil-works/pi-tui";
-import { create, load, localDocument, save } from "../src/state.ts";
+import { create, load, localDocument, save, summary } from "../src/state.ts";
+import { proposalLines } from "../src/runtime/approval.ts";
 import { isPlanStale } from "../src/quality.ts";
 import { PI_EVENTS, PROTOCOL_VERSION } from "../../pi-protocol/index.ts";
 
@@ -104,6 +105,67 @@ async function setupSession(t, { withWarp = true } = {}) {
   });
   return { session, cwd, panels, answers, confirms, toolResults, customMessages, eventBus };
 }
+
+async function call(f, args, name = "plan_record") {
+  const id = `step-${f.toolResults.length}`;
+  mockTurns(f.session, [{ content: [{ type: "toolCall", id, name, arguments: args }] }]);
+  await f.session.prompt(id);
+  await f.session.waitForIdle();
+  const result = f.toolResults.find(r => r.id === id);
+  return { error: result.isError, text: result.result.content[0].text };
+}
+
+test("订单查询改用原表：核销取消项、重开后端、保留展示样例，兼容与联调仍待验证", async t => {
+  const f = await setupSession(t, { withWarp: false });
+  const p = create("新增订单查询，旧接口保持兼容", f.cwd, "local");
+  p.status = "executing";
+  p.hasExecuted = true;
+  p.decisions = ["新增索引表", "旧接口保持兼容"];
+  p.milestones = [
+    { name: "新建索引表", evidence: "建表测试通过" },
+    { name: "后端查询", evidence: "索引表查询样例通过" },
+    { name: "前端展示", evidence: "接口样例展示通过" },
+    { name: "历史回填" },
+  ];
+  await localDocument(p, "design", "# 设计\n## 数据源\n索引表");
+  await localDocument(p, "plan", "# 计划\n## 里程碑\n新建索引表、后端查询、前端展示、历史回填");
+  save(p);
+  await f.session.prompt(`/plan resume ${p.id}`);
+  const ok = async (...args) => { const r = await call(f, ...args); assert.equal(r.error, false, r.text); };
+  await ok({ action: "checkpoint", questions: ["能否复用原表？"] });
+  assert.equal(load(p.id).decisionRevision ?? 0, 0);
+  await ok({ action: "replan", target: "design", next: "改用原表，取消索引与回填", questions: [],
+    supersedeDecisions: ["新增索引表"], decisionsAppend: ["复用原表"], affected: ["后端查询"],
+    docImpact: [{docPath:p.documents.design, sections:["数据源"]}, {docPath:p.documents.plan, sections:["里程碑"]}] });
+  assert.equal(load(p.id).decisionRevision, 1);
+  assert.deepEqual(load(p.id).supersededDecisions, ["新增索引表"]);
+  f.answers.push("确认方案并编写实施计划");
+  await ok({ kind:"design", intent:"revise", content:"# 设计\n## 数据源\n复用原表", scope:"复用原表，旧接口保持兼容" }, "plan_document");
+  await ok({ kind:"plan", intent:"revise", section:"里程碑", content:"后端查询、前端展示、旧接口兼容、前后端联调。修改 src/orders.ts，执行 npm test。非目标：建表。" }, "plan_document");
+  const proposal = { action:"propose", scope:"仅修改后端查询", milestones:["后端查询", "前端展示", "旧接口兼容", "前后端联调"], affected:["后端查询"] };
+  const before = load(p.id);
+  const missed = await call(f, proposal);
+  assert.equal(missed.error, true);
+  assert.match(missed.text, /逐项核销.*新建索引表.*历史回填/);
+  assert.deepEqual(load(p.id), before);
+  f.answers.push("确认计划并执行");
+  await ok({ ...proposal, dropMilestones:["新建索引表", "历史回填"] });
+  const updated = load(p.id);
+  assert.deepEqual(updated.milestones.map(m => m.name), proposal.milestones);
+  assert.equal(updated.milestones[0].evidence, undefined);
+  assert.equal(updated.milestones[1].evidence, "接口样例展示通过");
+  const delta = proposalLines(updated).join("\n");
+  for (const line of ["取消：新建索引表", "取消：历史回填", "重开：后端查询", "保留：前端展示", "新增：旧接口兼容", "新增：前后端联调"]) assert.ok(delta.includes(line), delta);
+  assert.match(summary(updated), /已验证 1\/4/);
+  await ok({ action:"verify", index:1, evidence:"原表查询回归通过" });
+  assert.match((await call(f, { action:"accept" })).text, /旧接口兼容.*前后端联调/);
+  await ok({ action:"checkpoint", decisions:["复用原表", "兼容旧接口及历史时区"] });
+  assert.equal(load(p.id).decisionRevision, 2);
+  await ok({ action:"checkpoint", decisions:load(p.id).decisions });
+  assert.equal(load(p.id).decisionRevision, 2);
+  await ok({ action:"checkpoint", supersedeDecisions:["兼容旧接口及历史时区"] });
+  assert.equal(load(p.id).decisionRevision, 3);
+});
 
 function mockTurns(session, turns) {
   let i = 0;

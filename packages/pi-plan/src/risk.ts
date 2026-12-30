@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { isSensitivePath } from "./capability.ts";
 export { isSensitivePath } from "./capability.ts";
 import {
-  evidenceSourceLabel,
+  changeLines, evidenceSourceLabel,
   formatAdoptionMode,
   formatAdoptionVerdict,
   type ExecutionBaseline,
@@ -470,7 +470,7 @@ export function formatAcceptanceCard(p: Plan, scan?: WorkspaceDiffScan, currentF
 
   if (p.milestones.length) {
     if (p.decisions.length) lines.push(`有效决定：${p.decisions.join('；')}`);
-    for (const c of p.changes ?? []) lines.push(`变更：${c.reason}；复验：${c.affected.join('、') || '无'}；新增：${c.added.join('、') || '无'}；移除：${c.dropped.join('、') || '无'}`);
+    lines.push(...changeLines(p));
     if (!currentFingerprint || p.milestones.some(m => !m.verifiedFingerprint)) lines.push('工作区基线不可比，请核对实际交付与验证覆盖。');
     lines.push("验证证据：");
     for (const [i, m] of p.milestones.entries()) {

@@ -9,7 +9,7 @@ import { logEvent } from "../diagnostics.ts";
 import { formatCapabilityGrant, openBashWithPaths, type CapabilityGrant } from "../governance.ts";
 import { executionHandoff } from "../record.ts";
 import { captureWorkspaceDiffBaseline } from "../risk.ts";
-import { dir, projectTaskReadModel, recordReview, type Plan } from "../state.ts";
+import { changeLines, dir, projectTaskReadModel, recordReview, type Plan } from "../state.ts";
 import { requireWiki } from "../wiki.ts";
 import { clearAdvisoryState } from "./advisory-store.ts";
 import { label, output } from "./presentation.ts";
@@ -54,10 +54,9 @@ export function executionTitle(p: Plan, cwd: string, { scope, collaboration, gra
     ...proposalLines(p)].join("\n");
 }
 export function proposalLines(p: Plan) {
-  if (p.validation && p.milestones.length === 1) return [`验证：${p.validation}`];
-  const change = p.changes?.at(-1);
-  if (!change?.proposed) return p.milestones.filter(m => !m.evidence).map(m => `• ${m.name}`);
-  return [change.reason, ...p.milestones.map(m => `${change.added.includes(m.name) ? '新增' : change.affected.includes(m.name) ? '复验' : '保留'}：${m.name}`), ...change.dropped.map(n => `移除：${n}`),
+  if (!p.changes?.length) return p.validation && p.milestones.length === 1
+    ? [`验证：${p.validation}`] : p.milestones.filter(m => !m.evidence).map(m => `• ${m.name}`);
+  return [...changeLines(p),
     ...(p.milestones.every(m => m.evidence) ? ['确认后直接待验收，不授予写权限'] : [])];
 }
 export function ready(p: Plan) {

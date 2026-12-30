@@ -325,6 +325,22 @@ export function writable(p: Plan) {
 export function reopen(m: Plan["milestones"][number]): Plan["milestones"][number] {
   return { name: m.name, observation: m.evidence ?? m.observation };
 }
+// dropped 是取消项的唯一来源，不将其放回参与进度和验收计算的 milestones。
+export function changeLines(p: Plan) {
+  const changes = p.changes ?? [];
+  return changes.flatMap((change, i) => {
+    const current = i === changes.length - 1 && (change.proposed || change.target === "patch");
+    const kept = current ? p.milestones.filter(m => !change.added.includes(m.name) && !change.affected.includes(m.name)) : [];
+    return [
+      `变更 ${change.target}：${change.reason}`,
+      ...change.dropped.map(name => `取消：${name}（已移除，不计完成）`),
+      ...change.affected.map(name => `重开：${name}（需复验）`),
+      ...kept.map(m => `保留：${m.name}${m.evidence ? "（保留原证据）" : ""}`),
+      ...change.added.map(name => `新增：${name}`),
+    ];
+  });
+}
+
 export function pendingDocs(p: Plan) {
   return p.changes?.flatMap(c => c.pending) ?? [];
 }
@@ -638,7 +654,7 @@ export function summary(p: Plan, task = projectTaskReadModel(p)) {
     delivery.confirmedDesign && '设计已确认，未实施',
     ...childLines,
     ...(!hasCurrentProposal(p) && p.milestones.length ? ["此前里程碑（非当前提案）："] : []),
-    ...(p.changes ?? []).map(c => `变更 ${c.target}：${c.reason}；复验：${c.affected.join('、') || '无'}；新增：${c.added.join('、') || '无'}；移除：${c.dropped.join('、') || '无'}`),
+    ...changeLines(p),
     ...pendingDocs(p).map(d => `待同步 ${d.path} #${d.section} → ${d.names.join('、')}`),
     p.pendingFeedback ? `验收反馈待判定：${p.pendingFeedback}` : '',
     ...p.milestones.filter(m => !m.evidence && m.observation && m.outcome !== 'failed' && !m.outcomeSource).map(m => `待复验（历史观察不计为本轮结果）：${m.name}`),

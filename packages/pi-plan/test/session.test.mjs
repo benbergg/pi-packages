@@ -549,8 +549,8 @@ test("增补保留未知项，用户接受遗留不改变技术结果", async t 
   await prompt("提交", [rec({ action: "propose", lightweight: true, scope: "本地验证", milestones: ["菜单", "重启", "分支"] })]);
   await prompt("开始执行", [rec({ action: "verify", results: [{index: 1, evidence: "可以看到"}, {index: 2, evidence: "未询问", outcome: "unverified"}, {index: 3, evidence: "仅看到两个目录", outcome: "failed"}] }), rec({action: "replan"})]);
   assert.equal(list()[0].status, 'plan_drafting');
-  await prompt('补充计划', [['plan_document', {kind:'plan', content:validPlan('补丁验证', ['补丁'])}]]);
-  const [patch] = await prompt("补丁", [rec({action: "propose", scope: "补丁验证", milestones: ["补丁"], affected: [], impactReason:'单独新增补丁，原三项观察不变'})]);
+  await prompt('补充计划', [['plan_document', {kind:'plan', content:validPlan('补丁验证', ['补丁','菜单','重启','分支'])}]]);
+  const [patch] = await prompt("补丁", [rec({action: "propose", scope: "补丁验证", milestones: ["补丁", "菜单", "重启", "分支"], affected: [], impactReason:'单独新增补丁，原三项观察不变'})]);
   assert.equal(patch.error, false, patch.text);
   await prompt("按计划执行", [rec({action: "verify", index: 1, evidence: "补丁通过"})]);
   assert.equal(list()[0].status, "executing");
