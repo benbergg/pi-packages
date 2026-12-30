@@ -222,7 +222,7 @@ export async function record(
       (u.goal.trim() !== p.goal || (!u.decisions && p.decisions.some(d => !d.startsWith(`锁定本轮目标：${p.goal}`))))))
     p.decisionRevision = (p.decisionRevision ?? 0) + 1;
   if (u.decisions) p.decisions = u.decisions;
-  if (u.decisionsAppend) {
+  if (u.decisionsAppend && (u.action !== "set_goal" || u.decisions)) {
     const seen = new Set(p.decisions.map(normalizeDecisionKey));
     for (const item of u.decisionsAppend) {
       const key = normalizeDecisionKey(item);
