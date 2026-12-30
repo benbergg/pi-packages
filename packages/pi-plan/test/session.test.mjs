@@ -196,7 +196,19 @@ async function fixture(
     await new Promise(r => setImmediate(r));
     await s.waitForIdle();
   }
-  return { tmp, cwd, root, s, modelRuntime, prompt, notes, answers, results, panels, widgets, pressF6 };
+  function observe() {
+    const starts = t.mock.method(s.extensionRunner, 'emitBeforeAgentStart');
+    const stream = t.mock.method(s.agent, 'streamFunction');
+    const complete = t.mock.method(modelRuntime, 'complete', async () => { throw Error('未请求独立评审'); });
+    const sent = t.mock.method(s, 'sendUserMessage');
+    let compactions = 0;
+    s.subscribe(e => { if (e.type === 'compaction_start') compactions++; });
+    const counts = () => ({ streams: stream.mock.callCount(), complete: complete.mock.callCount(),
+      sent: sent.mock.calls.map(c => c.arguments[0]), compactions });
+    counts.injection = async () => (await starts.mock.calls.at(-1).result).systemPromptOptions.sections['pi-plan'];
+    return counts;
+  }
+  return { tmp, cwd, root, s, modelRuntime, prompt, notes, answers, results, panels, widgets, pressF6, observe };
 }
 const write = ["write", { path: "output.txt", content: "changed" }];
 const validPlan = (title = "实施计划", milestones = ["运行验证"]) =>
@@ -702,6 +714,34 @@ test('要求正式计划沿用 deep 与 L3，撤回待确认简案，恢复后�
   assert.match(results[0].text, /正式计划|L3/);
 });
 
+test('普通研发读写不建档、不注入规划、不增加模型轮次', async t => {
+  const f = await fixture(t);
+  const counts = f.observe();
+  const results = await f.prompt('修改并读回文案', [write, ['read', { path: 'output.txt' }]]);
+  assert.deepEqual(results.map(r => r.error), [false, false]);
+  assert.equal(results[1].text, 'changed');
+  assert.deepEqual(list(), []);
+  assert.deepEqual(list(true), []);
+  assert.deepEqual(f.panels, []);
+  assert.equal(await counts.injection(), undefined);
+  assert.deepEqual(counts(), { streams: 3, complete: 0, sent: [], compactions: 0 });
+});
+
+test('局部修复到验收只消耗启动、四次工具和一次收尾', async t => {
+  const f = await fixture(t);
+  const counts = f.observe();
+  await f.prompt('/plan 修正按钮文案');
+  f.answers.push('确认并执行', '验收并结项并应用以上变更');
+  const results = await f.prompt('实施并验收', [
+    ['plan_record', { request: simple }], write,
+    ['plan_record', { action: 'verify', index: 1, evidence: 'node --test passed' }],
+    ['plan_record', { action: 'accept' }],
+  ]);
+  assert.deepEqual(results.map(r => r.error), [false, false, false, false], JSON.stringify(results));
+  assert.equal(list(true)[0].status, 'completed');
+  assert.deepEqual(counts(), { streams: 6, complete: 0, sent: ['修正按钮文案'], compactions: 0 });
+});
+
 test('局部修复无正文一次授权，空白会话恢复显示有效决定、遗留与只读原因', async t => {
   const first = await fixture(t);
   await first.prompt('/plan 修正按钮文案');
@@ -725,11 +765,13 @@ test('局部修复无正文一次授权，空白会话恢复显示有效决定�
 
 for (const entry of ['tool', 'F6', 'done']) test(`仅确认设计后只读停止，主动结项才验收：${entry}`, async t => {
   const f = await fixture(t);
+  const counts = f.observe();
   await f.prompt('/plan 仅交付设计');
   f.answers.push('确认本次设计');
   const [saved] = await f.prompt('保存', [['plan_document', {kind:'design', content:'# 设计', ...(entry === 'tool' ? {scope:'只读设计'} : {})}]]);
   if (entry === 'done') await f.prompt('/plan done');
   if (entry === 'F6') await f.pressF6();
+  assert.deepEqual(counts(), { streams: entry === 'tool' ? 2 : 3, complete: 0, sent: ['仅交付设计'], compactions: 0 });
   if (entry === 'tool') assert.match(saved.text, /设计已确认，未实施/);
   const p = list()[0];
   assert.equal(p.status, 'acceptance_pending');
