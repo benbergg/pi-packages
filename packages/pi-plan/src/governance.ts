@@ -93,12 +93,14 @@ export function matchGrantPath(relPath: string, pattern: string): boolean {
   return new RegExp(regex).test(normPath);
 }
 
-// Pi 的 write/edit 使用此解析器，但包入口未导出该函数。
-const { resolvePath }: { resolvePath(input: string, cwd: string): string } =
-  createRequire(import.meta.url)(join(getPackageDir(), "dist/utils/paths.js"));
+// 与 Pi 文件工具共用路径实现，包入口未导出这两个函数。
+const { resolveToCwd, readCandidates }: {
+  resolveToCwd(input: string, cwd: string): string;
+  readCandidates(input: string, cwd: string): { absolutePath: string }[];
+} = createRequire(import.meta.url)(join(getPackageDir(), "dist/core/tools/path-utils.js"));
 
 export function resolveRelativeTargetPath(cwd: string, rawPath: string): { rel: string; outsideCwd: boolean } {
-  const abs = resolvePath(rawPath, cwd);
+  const abs = resolveToCwd(rawPath, cwd);
   const rel = relative(resolve(cwd), abs).replace(/\\/g, "/");
   const outsideCwd = rel === ".." || rel.startsWith("../") || isAbsolute(rel);
   return { rel: rel || ".", outsideCwd };
@@ -112,10 +114,21 @@ export function checkWriteCapability(
   cwd: string,
   rawPath: string,
   grant?: CapabilityGrant,
+  tool: "write" | "edit" = "write",
 ): string | undefined {
-  if (!grant) return undefined;
+  if (!grant?.writeGlobs?.length && !grant?.forbiddenPaths?.length) return undefined;
+  if (tool === "write") return checkTarget(cwd, rawPath, grant);
+  // edit 的 findFile 可选中任一候选；授权不依赖检查瞬间的文件存在性。
+  for (const { absolutePath } of readCandidates(rawPath, cwd)) {
+    const violation = checkTarget(cwd, absolutePath, grant);
+    if (violation) return violation;
+  }
+  return undefined;
+}
+
+function checkTarget(cwd: string, rawPath: string, grant: CapabilityGrant): string | undefined {
   const { rel, outsideCwd } = resolveRelativeTargetPath(cwd, rawPath);
-  if (outsideCwd && (grant.writeGlobs?.length || grant.forbiddenPaths?.length)) {
+  if (outsideCwd) {
     return `越界拦截：${rawPath} 位于授权工作目录（${cwd}）之外，如需修改请先申请扩大授权`;
   }
   if (grant.forbiddenPaths?.length) {

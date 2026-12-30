@@ -356,7 +356,7 @@ export async function evaluateToolCall(
     const spec = s.grant.grantSpec;
     if (spec) {
       if ((name === "write" || name === "edit") && typeof e.input.path === "string") {
-        const violation = checkWriteCapability(cwd, e.input.path, spec);
+        const violation = checkWriteCapability(cwd, e.input.path, spec, name);
         if (violation) return deny(violation);
       } else if (name === "bash" && spec.allowBash === false) {
         return deny("越界拦截：当前授权未允许执行 Bash 命令，如需运行请先用 request_execution(replaceScope:true) 申请范围变更");
