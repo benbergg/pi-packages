@@ -423,7 +423,7 @@ export function phase(p: Plan) {
 export function canSimplify(p: Plan) {
   return p.status === 'planning' && !p.questions.length && !p.documents.design && !p.documents.plan &&
     !p.pendingRevision && !p.hasExecuted && !p.milestones.length && !p.replanFocus &&
-    (p.depth === 'auto' || p.depth === 'light') && !isBugfix(p);
+    (p.depth === 'auto' || p.depth === 'light');
 }
 export function needsDesign(p: Plan) {
   return p.status === "planning" || p.status === "design_pending";
@@ -457,6 +457,11 @@ function taskFacts(p: Plan, session?: TaskSession) {
   const implementing = p.status === "executing";
   const proposal = p.status === "approval_pending";
   const stale = isPlanStale(p);
+  const implementationHistory = Boolean(p.hasExecuted || p.executionBaseline || p.codeAccepted ||
+    p.reviews?.some(r => r.stage === 'plan' || r.stage === 'acceptance') || p.changes?.some(c => c.affected.length || c.dropped.length));
+  const designOnly = Boolean(p.documents.design && !p.documents.plan && !p.milestones.length && !implementationHistory &&
+    !p.workstreams?.length && !p.parentId && !p.pendingRevision && !p.pendingFeedback && !stale);
+  const confirmedDesign = designOnly && (awaitingAcceptance || p.status === 'completed') && latestReview(p, 'design')?.verdict === 'approved';
   const ready = canStart(p) || canResumeReviewFix(p);
   const confirmOnly = canApprove(p) && !gaps.length;
   function deliverableKind(): "research" | "design" | "plan" | "implementation" {
@@ -472,6 +477,7 @@ function taskFacts(p: Plan, session?: TaskSession) {
     if (stale || p.pendingFeedback || p.pendingRevision) return "revise";
     if (confirmOnly) return "confirm_plan";
     if (grant && (!awaitingAcceptance || p.codeAccepted)) return "execute";
+    if (confirmedDesign) return "design_delivered";
     if (awaitingAcceptance) return "accept";
     if (proposal || ready) return "request_execution";
     if (p.status === "plan_ready") return "propose";
@@ -492,7 +498,7 @@ function taskFacts(p: Plan, session?: TaskSession) {
     },
     delivery: {
       verified, gaps, acceptedGaps: p.acceptedGaps ?? [], gapNotes: p.gapNotes,
-      awaitingAcceptance, implementing, canAggregate: p.status === "planning" || awaitingAcceptance,
+      confirmedDesign, designOnly, implementationHistory, awaitingAcceptance, implementing, canAggregate: p.status === "planning" || awaitingAcceptance,
       completed: p.status === "completed", hasMilestones: p.milestones.length > 0,
     },
   } as const;
@@ -581,7 +587,14 @@ export function syncChildCompletionToParent(child: Plan): boolean {
   return true;
 }
 
-export function summary(p: Plan) {
+const nextLabels = {
+  none: '', resolve_questions: '解决待决问题', confirm_design: '审核技术方案', revise: '处理反馈与修订',
+  confirm_plan: '确认计划后核对交付', execute: '在本次授权范围内实施并验证', accept: '核对证据和遗留后验收',
+  design_delivered: '设计已确认，未实施。等待用户主动结项或明确继续写计划',
+  request_execution: '核对范围并申请本会话执行授权', propose: '提交实施计划', draft_plan: '编写实施计划', plan: '核对目标和待决事项',
+};
+
+export function summary(p: Plan, task = projectTaskReadModel(p)) {
   const parentInfo = p.parentId ? findPlan(p.parentId) : undefined;
   const parentLine = p.parentId
     ? `父规划：${parentInfo ? `${parentInfo.plan.taskName ?? trimSummaryEvidence(parentInfo.plan.goal, 32)} (${p.parentId.slice(0, 8)} · ${phase(parentInfo.plan)})` : p.parentId.slice(0, 8)}`
@@ -594,9 +607,10 @@ export function summary(p: Plan) {
       : undefined;
 
   const { lines: childLines } = childResults(p);
-
+  const { commitment, execution, delivery } = task;
+  const next = nextLabels[task.next];
   return [
-    p.goal,
+    `目标：${commitment.goal}`,
     p.originalGoal && p.originalGoal !== p.goal && `原始探索：${p.originalGoal}`,
     parentLine,
     parentDocLine,
@@ -605,8 +619,10 @@ export function summary(p: Plan) {
     p.charter?.killCriteria?.length && `止损线：${p.charter.killCriteria.join("；")}`,
     p.charter?.verdict && `采纳结论：${formatAdoptionVerdict(p.charter.verdict)}${p.charter.verdictNote ? `（${p.charter.verdictNote}）` : ""}`,
     `${phase(p)} · ${isBugfix(p) ? "Bugfix · " : ""}${depthLabels[p.depth]} · ${classifyGrant(p).label} · ${p.taskId ?? p.storage} · ${p.cwd}`,
-    ...p.decisions.map((x) => "已定：" + x),
-    ...p.questions.map((x) => "待定：" + x),
+    ...commitment.decisions.map((x) => "已定：" + x),
+    ...commitment.questions.map((x) => "待决定：" + x),
+    execution.scope ? `本次可执行范围：${execution.scope}` : task.writable && (p.scope || delivery.implementing) && '当前只读：本会话无有效执行授权',
+    delivery.confirmedDesign && '设计已确认，未实施',
     ...childLines,
     ...(!hasCurrentProposal(p) && p.milestones.length ? ["此前里程碑（非当前提案）："] : []),
     ...(p.changes ?? []).map(c => `变更 ${c.target}：${c.reason}；复验：${c.affected.join('、') || '无'}；新增：${c.added.join('、') || '无'}；移除：${c.dropped.join('、') || '无'}`),
@@ -614,6 +630,7 @@ export function summary(p: Plan) {
     p.pendingFeedback ? `验收反馈待判定：${p.pendingFeedback}` : '',
     ...p.milestones.filter(m => !m.evidence && m.observation && m.outcome !== 'failed' && !m.outcomeSource).map(m => `待复验（历史观察不计为本轮结果）：${m.name}`),
     ...(p.validation ? [`验证要求：${p.validation}`] : []),
+    delivery.hasMilestones && `已验证 ${delivery.verified.length}/${p.milestones.length}${delivery.gaps.length ? ` · 遗留或待验 ${delivery.gaps.length}` : ''}`,
     ...p.milestones.map(
       (m, i) =>
         `${m.evidence ? "✓" : "○"} ${p.validation && p.milestones.length === 1 ? '验证结果' : `${i + 1}. ${m.name}`} — ${m.evidence ? "已证实：" + trimSummaryEvidence(m.evidence) : m.outcome === "failed" ? "失败" : "未验证"}${m.observation ? "（观察：" + trimSummaryEvidence(m.observation) + "）" : ""}`,
@@ -622,9 +639,10 @@ export function summary(p: Plan) {
     ...(p.reviews?.length ? p.reviews.slice(-4).map((r) => `审核记录：${formatReviewEntry(r)}`) : []),
     isPlanStale(p) && "⚠️ 实施计划基于旧版技术方案，请先对照最新技术方案同步计划后再提审。",
     ...Object.values(p.documents),
-    p.scope && `计划范围与影响：${p.scope}`,
+    !execution.scope && p.scope && `计划范围与影响：${p.scope}`,
     p.grantSpec && `结构化权限边界：${formatCapabilityGrant(p.grantSpec)}`,
-    p.next && `下一步：${p.next}`,
+    next && `下一步：${next}`,
+    p.next && p.next !== next && !delivery.confirmedDesign && `任务备注：${p.next}`,
   ]
     .filter(Boolean)
     .join("\n");

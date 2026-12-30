@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { resolveWikiDocPath } from "../config.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { designConfirmation, executionAuthorization, executionReadiness, formalPlanRequirement } from "../actions.ts";
+import { designConfirmation, designDelivery, executionAuthorization, executionReadiness, formalPlanRequirement } from "../actions.ts";
 import { logEvent } from "../diagnostics.ts";
 import { formatCapabilityGrant, type CapabilityGrant } from "../governance.ts";
 import { executionHandoff } from "../record.ts";
@@ -14,6 +14,7 @@ import { clearAdvisoryState } from "./advisory-store.ts";
 import { label, output } from "./presentation.ts";
 import type { PlanSessionState } from "./session-state.ts";
 
+export const designDelivered = '设计已确认，未实施。保持只读，等待用户主动结项或明确继续写计划。';
 export const planHandoff = "读取已确认的技术方案，编写并提交实施计划。批准执行前保持只读，propose 必须提供 scope 说明批准后的执行范围与边界，审核通过即直接进入执行。";
 export const teamNotice = "含成员协作：可开 Tab、建工作树、派工和沟通，主控可按授权范围将预览选定的文件写入主工作区，可能产生额外模型费用。共享目录只读，独立工作树可开发。按任务阶段和工具类别授权，不隔离 Shell、绝对路径、网络或费用。";
 export function checkFormalPlan(p: Plan, grantSpec: CapabilityGrant | undefined) {
@@ -92,8 +93,9 @@ export function createApproval({ pi, session, get, update, display, prepareStage
     session.gateBlockedThisTurn = true;
     session.revokeExecution();
   }
-  function approveDesign(ctx: ExtensionContext, p: Plan, message: string, note?: string) {
-    const result = designConfirmation(projectTaskReadModel(p));
+  function approveDesign(ctx: ExtensionContext, p: Plan, message: string, note?: string, decision: 'continue' | 'design_only' = 'continue') {
+    const task = projectTaskReadModel(p);
+    const result = decision === 'design_only' ? designDelivery(task) : designConfirmation(task);
     if (!result.allowed) throw new Error(result.reason);
     session.researchGrant = undefined;
     session.advisoryGrant = undefined;
@@ -102,10 +104,24 @@ export function createApproval({ pi, session, get, update, display, prepareStage
     const next = structuredClone(p);
     recordReview(next, "design", "approved", note);
     delete next.replanFocus;
+    if (decision === 'design_only') {
+      deferApproval();
+      session.deepReviewGrant = undefined;
+      next.status = 'acceptance_pending';
+      next.next = designDelivered;
+      update(ctx, next, 'design_approved');
+      return false;
+    }
     next.status = "plan_drafting";
     next.next = planHandoff;
     update(ctx, next, "design_approved");
     return !skipCompact && prepareStage(ctx, message);
+  }
+  function continueDesign(ctx: ExtensionContext, p: Plan) {
+    if (!projectTaskReadModel(p).delivery.confirmedDesign || p.status !== 'acceptance_pending' || p.questions.length)
+      throw new Error('请先确认当前设计');
+    update(ctx, { ...p, status: 'plan_drafting', next: planHandoff });
+    pi.sendUserMessage(planHandoff);
   }
   function approvePlan(ctx: ExtensionContext, p: Plan) {
     if (ready(p).execution.confirmOnly) {
@@ -180,5 +196,5 @@ export function createApproval({ pi, session, get, update, display, prepareStage
       : "只在本次授权范围内执行并验证，到约定停止点即停。";
     if (!authorize(ctx, "command", message, candidate, reviewNote)) pi.sendUserMessage(message);
   }
-  return { decide, replaceScope, deferApproval, approveDesign, approvePlan, withdrawSimpleProposal, authorize, executeApproved, startExecution };
+  return { decide, replaceScope, deferApproval, approveDesign, continueDesign, approvePlan, withdrawSimpleProposal, authorize, executeApproved, startExecution };
 }

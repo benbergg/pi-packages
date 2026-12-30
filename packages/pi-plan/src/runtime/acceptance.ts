@@ -65,6 +65,7 @@ async function openWebAcceptance(
 
 interface AcceptanceRuntime extends TaskRuntime {
   choices: Choices;
+  reviewDesign(ctx: ExtensionContext, p: Plan): Promise<void>;
   authorize: ReturnType<typeof createApproval>["authorize"];
   focus(ctx: ExtensionContext, plan: Plan): void;
   finish(ctx: ExtensionContext, plan: Plan): void;
@@ -89,6 +90,7 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
   function done(ctx: ExtensionContext, p: Plan) {
     const completion = directCompletion(projectTaskReadModel(p), () => childResults(p).lines.length > 0);
     if (!completion.allowed) {
+      if (completion.next === 'confirm_design') return runtime.reviewDesign(ctx, p);
       pi.sendUserMessage(completion.reason);
       return;
     }
@@ -110,7 +112,7 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
     const facts = acceptanceFacts(session.readModel(p, ctx.cwd), children);
     const eligibility = acceptance(facts, u.gapNotes);
     if (!eligibility.allowed) throw new Error(eligibility.reason);
-    const { aggregate, researchOnly, gaps, partial } = facts;
+    const { aggregate, design, researchOnly, gaps, partial } = facts;
     const gapNotes = children.gaps.length ? { ...u.gapNotes, ...Object.fromEntries(children.gaps.map(g => [g.name, g.note])) } : u.gapNotes;
     const currentFp = researchOnly ? undefined : computeWorkspaceDiffFingerprint(ctx.cwd);
     const stale = findStaleVerifiedMilestones(p, currentFp);
@@ -140,7 +142,7 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
       }
       p = withVerdict;
     }
-    const canContinueIterate = p.charter?.verdict === "iterate" && !p.taskId;
+    const canContinueIterate = !design && p.charter?.verdict === "iterate" && !p.taskId;
     if (p.taskId) requireWiki(pi);
     const checkDecision = await decisionGuard(session, ctx, p);
     const preview = p.taskId ? await previewClose(ctx, p.taskId) : undefined;
@@ -167,7 +169,7 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
     const head = [
       `验收并结项 · ${label(p)}`,
       ...(aggregate ? ['子规划汇总验收'] : [p.goal !== label(p) ? p.goal : '', ...children.lines]),
-      aggregate ? '' : researchOnly ? "纯调研结项（无实施里程碑）" : p.validation ? `验证要求：${p.validation}` : `里程碑 ${verified}/${p.milestones.length} 已验证`,
+      aggregate ? '' : design ? '设计已确认，未实施' : researchOnly ? "纯调研结项（无实施里程碑）" : p.validation ? `验证要求：${p.validation}` : `里程碑 ${verified}/${p.milestones.length} 已验证`,
     ];
     let nextOps: string | undefined;
     let closeContent: string | undefined;

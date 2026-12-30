@@ -651,6 +651,86 @@ for (const mode of ["cancel", "error", "new-input", "switch"]) test(`阶段压�
 });
 
 const simple = { action:'propose', lightweight:true, scope:'只改本地按钮文案', validation:'打开设置并检查按钮' };
+test('局部修复无正文一次授权，空白会话恢复显示有效决定、遗留与只读原因', async t => {
+  const first = await fixture(t);
+  await first.prompt('/plan fix 修正按钮文案');
+  first.answers.push('确认并执行');
+  const result = await first.prompt('实施', [
+    ['plan_record', { action: 'checkpoint', decisions: ['保留按钮布局'] }], ['plan_record', simple], write,
+  ]);
+  assert.deepEqual(result.map(r => r.error), [false, false, false], JSON.stringify(result));
+  const p = list()[0];
+  assert.equal(p.workflow, 'bugfix');
+  assert.deepEqual(p.documents, {});
+  assert.equal(first.panels.filter(v => v.includes('确认并执行')).length, 1);
+  const next = await fixture(t, false, first.tmp);
+  await next.prompt(`/plan resume ${p.id}`);
+  const text = next.notes.at(-1);
+  for (const line of ['目标：修正按钮文案', '已定：保留按钮布局', '当前只读', '已验证 0/1', '下一步：核对范围']) assert.ok(text.includes(line), text);
+  assert.doesNotMatch(text, /本次可执行范围/);
+  assert.equal((await next.prompt('写入', [write]))[0].error, true);
+});
+
+for (const entry of ['tool', 'F6', 'done']) test(`仅确认设计后只读停止，主动结项才验收：${entry}`, async t => {
+  const f = await fixture(t);
+  await f.prompt('/plan 仅交付设计');
+  f.answers.push('确认本次设计');
+  const [saved] = await f.prompt('保存', [['plan_document', {kind:'design', content:'# 设计', ...(entry === 'tool' ? {scope:'只读设计'} : {})}]]);
+  if (entry === 'done') await f.prompt('/plan done');
+  if (entry === 'F6') await f.pressF6();
+  if (entry === 'tool') assert.match(saved.text, /设计已确认，未实施/);
+  const p = list()[0];
+  assert.equal(p.status, 'acceptance_pending');
+  assert.equal(p.reviews.at(-1).stage, 'design');
+  assert.equal(p.hasExecuted, undefined);
+  assert.deepEqual(p.milestones, []);
+  assert.deepEqual(Object.keys(p.documents), ['design']);
+  assert.equal(f.panels.length, 1);
+  assert.doesNotMatch(instructions(p, false), /Code Review|全部里程碑/);
+  const blocked = await f.prompt('继续', [write, ['plan_document',{kind:'plan',content:'# 计划'}], ['plan_record', {action:'propose',scope:'实施',milestones:['开发']}]]);
+  assert.deepEqual(blocked.map(r => r.error), [true,true,true]);
+  const next = await fixture(t, false, f.tmp);
+  await next.prompt(`/plan resume ${p.id}`);
+  assert.match(next.notes.at(-1), /设计已确认，未实施/);
+  next.answers.push('验收并结项并应用以上变更');
+  await next.prompt('/plan done', [['plan_record', {action:'accept'}]]);
+  assert.match(next.panels.at(-1), /设计已确认，未实施/);
+  assert.doesNotMatch(next.panels.at(-1), /代码验收|纯调研|里程碑 0\/0/);
+  assert.equal(list(true)[0].status, 'completed');
+});
+
+test('已交付设计可明确继续写计划，不重复审批；改稿后必须重审', async t => {
+  const f = await fixture(t);
+  await f.prompt('/plan 设计交付');
+  f.answers.push('确认本次设计');
+  await f.prompt('保存', [['plan_document', {kind:'design', content:'# 设计', scope:'设计'}]]);
+  await f.prompt('/plan approve');
+  assert.equal(list()[0].status, 'plan_drafting');
+  assert.equal(list()[0].reviews.length, 1);
+  await f.prompt('修改', [['plan_document',{kind:'design',section:'范围',content:'修订'}]]);
+  assert.equal(list()[0].status, 'design_pending');
+});
+
+test('无 UI 不模拟设计确认；实施修订和拆分责任不能仅确认设计', async t => {
+  const f = await fixture(t);
+  await f.prompt('/plan 设计交付');
+  const mock = t.mock.method(f.s.extensionRunner, 'hasUI', () => false);
+  await f.prompt('交付', [['plan_document',{kind:'design',content:'# 设计',scope:'只交付设计'}]]);
+  await f.prompt('/plan done');
+  mock.mock.restore();
+  const p = list()[0];
+  assert.equal(p.status, 'design_pending');
+  assert.equal(f.panels.length, 0);
+  for (const fields of [{hasExecuted:true}, {milestones:[{name:'开发'}]}, {documents:{...p.documents, plan:'plan.md'}}, {workstreams:[{title:'子项',goal:'交付'}]}]) {
+    save({...p,...fields});
+    await f.prompt(`/plan resume ${p.id}`);
+    f.answers.push('暂不继续');
+    await f.prompt('/plan done');
+    assert.doesNotMatch(f.panels.at(-1), /确认本次设计/);
+    assert.equal(list()[0].status, 'design_pending');
+  }
+});
+
 test('逐题取消后保留首答，同轮不重问，继续只问未答项', async t => {
   const { prompt, answers, panels } = await fixture(t);
   await prompt('/plan 选择展示范围');
