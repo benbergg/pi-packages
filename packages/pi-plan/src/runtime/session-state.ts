@@ -2,7 +2,7 @@ import type { WarpAbortedEvent } from "../../../pi-protocol/index.ts";
 import type { AdvisoryMode, AdvisorSpec } from "../advisory.ts";
 import type { CapabilityGrant } from "../governance.ts";
 import type { ExtractedLedger } from "../ledger.ts";
-import type { Plan } from "../state.ts";
+import { projectTaskReadModel, type Plan } from "../state.ts";
 
 export interface ExecutionGrant {
   cwd: string;
@@ -103,26 +103,61 @@ export class PlanSessionState {
     this.askCountThisTurn = 0;
   }
 
-  resetForFocus(): void {
+  readModel(plan: Plan, cwd: string) {
+    return projectTaskReadModel(plan, { current: this.current, executing: this.executing, grant: this.grant, cwd });
+  }
+
+  authorize(grant: ExecutionGrant): void {
+    this.grant = grant;
+    this.researchGrant = undefined;
+    this.deepReviewGrant = undefined;
+    this.executing = true;
+  }
+
+  // 待验收和只读评审可暂停写入，同时保留同目录补修所需的原授权。
+  pauseExecution(): void {
+    this.executing = false;
+  }
+
+  revokeExecution(): void {
+    this.pauseExecution();
+    this.grant = undefined;
+  }
+
+  updateCurrent(plan: Plan, cwd: string): void {
+    const previous = this.current?.status;
+    this.current = plan;
+    if (plan.status === "acceptance_pending") {
+      if (previous !== "acceptance_pending" || this.grant?.cwd !== cwd) this.pauseExecution();
+    } else if (plan.status !== "executing" || !this.executing) {
+      this.revokeExecution();
+    }
+  }
+
+  private clearFocus(): void {
+    this.current = undefined;
     this.handoff = undefined;
     this.pendingSessionSwitch = undefined;
-    this.grant = undefined;
+    this.revokeExecution();
     this.researchGrant = undefined;
     this.advisoryGrant = undefined;
     this.deepReviewGrant = undefined;
-    this.executing = false;
     this.picking = false;
     this.closing = false;
     this.previewed = false;
+    this.previewOps = undefined;
+  }
+
+  focus(plan?: Plan): void {
+    this.clearFocus();
     this.reviewRequested = false;
     this.justArchived = false;
-    this.previewOps = undefined;
     this.restoreError = undefined;
+    this.current = plan;
   }
 
   resetForShutdown(): void {
     this.stopped = true;
-    this.current = undefined;
-    this.resetForFocus();
+    this.clearFocus();
   }
 }

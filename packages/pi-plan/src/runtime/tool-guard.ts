@@ -336,8 +336,7 @@ export async function evaluateToolCall(
         s.closing = false;
         s.previewed = false;
         s.previewOps = undefined;
-        s.grant = undefined;
-        s.executing = false;
+        s.revokeExecution();
         save(p);
         g.focus(ctx, p);
         return deny(p.next);
@@ -402,8 +401,7 @@ export async function evaluateToolCall(
     }
     return;
   }
-  s.executing = false;
-  s.grant = undefined;
+  s.revokeExecution();
   g.display(ctx);
   return deny(`已暂停，未授权 ${name}。先核对范围再申请授权，不自动重试。`);
 }

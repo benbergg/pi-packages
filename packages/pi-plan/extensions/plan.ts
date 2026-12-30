@@ -41,14 +41,7 @@ import {
   PLAN_TOOLS,
   RESEARCH_FORBIDDEN_TOOLS,
 } from "../src/runtime/tool-guard.ts";
-import type {
-  AdvisoryGrant,
-  AdvisoryMemberState,
-  DeepReviewGrant,
-  ExecutionGrant,
-  PlanSessionState,
-  ResearchGrant,
-} from "../src/runtime/session-state.ts";
+import { PlanSessionState, type AdvisoryMemberState } from "../src/runtime/session-state.ts";
 import {
   archive,
   atomic,
@@ -203,38 +196,7 @@ function ready(p: Plan) {
 export default function planExtension(pi: ExtensionAPI) {
   const choices = createChoices(pi);
   const { choose, confirmAction, askQuestion, askQuestions, selectTask } = choices;
-  let current: Plan | undefined;
-  let grant: ExecutionGrant | undefined;
-  let researchGrant: ResearchGrant | undefined;
-  let advisoryGrant: AdvisoryGrant | undefined;
-  let deepReviewGrant: DeepReviewGrant | undefined;
-  function pendingAdvisoryMembers(): string[] {
-    if (!advisoryGrant) return [];
-    const pending: string[] = [];
-    for (const [memberName, state] of advisoryGrant.members) {
-      if (state.status === "dispatched") pending.push(memberName);
-    }
-    return pending;
-  }
-  let executing = false,
-    picking = false,
-    collapsed = false;
-  let closing = false,
-    previewed = false,
-    previewOps: string | undefined,
-    reviewRequested = false;
-  let justArchived = false;
-  let archiveScopeAskedThisTurn = false;
-  let askCountThisTurn = 0;
-  let gateBlockedThisTurn = false;
-  let bypassWikiConfirmedThisTurn = false;
-  let checkingWiki = false;
-  let declinedWiki = false;
-  let restoreError: string | undefined;
-  let pendingSessionSwitch: { planId: string; kickoff?: string } | undefined;
-  let added: string[] = [];
-  let hiddenAsk = false;
-  const latestPlanContent = new Map<string, string>();
+  const session = new PlanSessionState();
   const writer = new WikiWriter();
   const settings = settingsPath();
   const readSettings = readPlanSettings;
@@ -284,9 +246,9 @@ export default function planExtension(pi: ExtensionAPI) {
     return out;
   }
   function closeAdvisory(planId: string, strict: boolean) {
-    const names = [...(advisoryGrant?.members ?? [])].filter(([, m]) => m.taskId).map(([name]) => name);
+    const names = [...(session.advisoryGrant?.members ?? [])].filter(([, m]) => m.taskId).map(([name]) => name);
     clearAdvisoryState(planId, strict);
-    advisoryGrant = undefined;
+    session.advisoryGrant = undefined;
     if (names.length) {
       const event: CloseAdvisoryEvent = { protocolVersion: PROTOCOL_VERSION, names };
       pi.events.emit(PI_EVENTS.CLOSE_ADVISORY, event);
@@ -294,7 +256,7 @@ export default function planExtension(pi: ExtensionAPI) {
   }
 
   function requireNewAdvisory() {
-    if (advisoryGrant) throw new Error("已有会诊授权，请先等待在途成员回报并用 finish_advisory 收尾，再申请新阵容。");
+    if (session.advisoryGrant) throw new Error("已有会诊授权，请先等待在途成员回报并用 finish_advisory 收尾，再申请新阵容。");
   }
 
   async function confirmAdvisory(
@@ -325,7 +287,7 @@ export default function planExtension(pi: ExtensionAPI) {
     ].join("\n");
     const canPick = source === "项目配置" && !research && advisors.length > 1;
     const choice = await choose(ctx, title, [approve, ...(canPick ? [pick] : []), local], "permission");
-    if (current !== p) throw new Error("规划已变化，请重新核对");
+    if (session.current !== p) throw new Error("规划已变化，请重新核对");
     if (canPick && choice === pick) {
       const picked = await choose(ctx, "选择参与会诊的只读专家", labels);
       if (!picked) return;
@@ -356,7 +318,7 @@ export default function planExtension(pi: ExtensionAPI) {
         status: "approved",
       });
     }
-    advisoryGrant = {
+    session.advisoryGrant = {
       strictModelArgs: true,
       cwd: ctx.cwd,
       mode,
@@ -366,7 +328,7 @@ export default function planExtension(pi: ExtensionAPI) {
       members,
       barrier: advisors.length > 1,
     };
-    saveAdvisoryState(p.id, advisoryGrant);
+    saveAdvisoryState(p.id, session.advisoryGrant);
     return buildAdvisoryDispatchPrompt(p, advisors, scope, mode, cleanTools);
   }
   function grantDeepReview(
@@ -379,7 +341,7 @@ export default function planExtension(pi: ExtensionAPI) {
   ): string {
     const replanFocus = stage !== "execution" ? p.replanFocus : undefined;
     const stageText = stage === "execution" ? (incremental ? "实施结果增量复审" : "实施结果 Code Review") : stage === "plan" ? "实施计划" : "技术方案";
-    deepReviewGrant = {
+    session.deepReviewGrant = {
       cwd: ctx.cwd,
       scope: `只读深度源码评审（${stageText}：${label(p)}），仅允许共享目录只读核验，禁止修改文件、创建工作树或运行 Shell`,
       brief: buildDeepReviewBrief(p, stage, { incremental, replanFocus }),
@@ -446,33 +408,33 @@ export default function planExtension(pi: ExtensionAPI) {
       next.next = `先核对本轮评审及处置情况。处理完成后：${acceptanceHint(next, fp)}`;
       next.executionReviewRound = (next.executionReviewRound ?? 0) + 1;
     }
-    const keepExecutionForReviewFix = stage === "execution" && grant?.cwd === ctx.cwd;
+    const keepExecutionForReviewFix = stage === "execution" && session.grant?.cwd === ctx.cwd;
     update(ctx, next, `auto_review_${stage}`);
     if (keepExecutionForReviewFix) {
-      executing = true;
+      session.executing = true;
       display(ctx);
     }
     logEvent(ctx, next, "interaction", `auto_review_${stage}`, incremental ? "incremental_trigger" : "trigger");
     return grantDeepReview(ctx, next, stage, true, incremental, keepExecutionForReviewFix);
   }
   function get() {
-    if (!current) throw new Error("请先使用 /plan 选择规划");
-    return current;
+    if (!session.current) throw new Error("请先使用 /plan 选择规划");
+    return session.current;
   }
   function display(ctx: ExtensionContext) {
     if (!ctx.hasUI) return;
-    const p = current;
-    const stage = p && (p.status === "executing" && !executing ? "待继续" : phase(p));
-    const status = restoreError
+    const p = session.current;
+    const stage = p && (p.status === "executing" && !session.executing ? "待继续" : phase(p));
+    const status = session.restoreError
       ? "恢复失败 · 只读"
-      : picking
+      : session.picking
         ? "选择 Wiki 任务"
         : p
-          ? `${executing ? "" : "只读 · "}${stage} · ${label(p)}`
+          ? `${session.executing ? "" : "只读 · "}${stage} · ${label(p)}`
           : "";
     ctx.ui.setStatus(key, status ? `PLAN · ${status}` : undefined);
     const lines: string[] = [];
-    if (p && !collapsed && !picking) {
+    if (p && !session.collapsed && !session.picking) {
       const done = p.milestones.filter((m) => m.evidence).length;
       if (p.validation && p.milestones.length === 1) lines.push(`验证：${p.validation}`);
       else if (p.milestones.length && hasCurrentProposal(p)) {
@@ -481,7 +443,7 @@ export default function planExtension(pi: ExtensionAPI) {
         const start = Math.max(0, (first < 0 ? done : first) - 2);
         for (const [i, m] of p.milestones.entries())
           if (i >= start && i < start + 5)
-            lines.push(`${m.evidence ? "✓" : i === first && executing ? "●" : "○"} ${m.name}`);
+            lines.push(`${m.evidence ? "✓" : i === first && session.executing ? "●" : "○"} ${m.name}`);
       }
       if (p.questions.length) lines.push(`待确认：${p.questions[0]}`);
       else if (p.next) lines.push(`下一步：${p.next}`);
@@ -493,7 +455,7 @@ export default function planExtension(pi: ExtensionAPI) {
         lines.push(p.documents.plan ? "F6 评审实施计划 · /plan 更多操作" : "F6 核对执行范围 · /plan 更多操作");
       else if (p.status === "ready" && canStart(p))
         lines.push("F6 核对范围并执行 · /plan 更多操作");
-      else if (p.status === "executing" && !executing && (canStart(p) || canResumeReviewFix(p)))
+      else if (p.status === "executing" && !session.executing && (canStart(p) || canResumeReviewFix(p)))
         lines.push("F6 核对范围并继续执行 · /plan 更多操作");
       else if (p.status === "acceptance_pending")
         lines.push("F6 验收与结项 · /plan 更多操作");
@@ -502,18 +464,18 @@ export default function planExtension(pi: ExtensionAPI) {
   }
   function sync(ctx: ExtensionContext) {
     const active = pi.getActiveTools();
-    const enabled = !!current || picking;
+    const enabled = !!session.current || session.picking;
     const hideAsk = enabled && !managedMember;
     const desired = enabled ? [...tools, "grep", "find", "ls"] : [];
     const hadAsk = active.includes("ask_user_question");
-    if (hideAsk && hadAsk) hiddenAsk = true;
-    const restoreAsk = !hideAsk && hiddenAsk;
-    if (restoreAsk) hiddenAsk = false;
+    if (hideAsk && hadAsk) session.hiddenAsk = true;
+    const restoreAsk = !hideAsk && session.hiddenAsk;
+    if (restoreAsk) session.hiddenAsk = false;
     const keep = active.filter(
-      (t) => !added.includes(t) && (!tools.includes(t) || enabled) && !(hideAsk && t === "ask_user_question"),
+      (t) => !session.addedTools.includes(t) && (!tools.includes(t) || enabled) && !(hideAsk && t === "ask_user_question"),
     );
-    added = desired.filter((t) => !keep.includes(t));
-    const next = [...keep, ...added, ...(restoreAsk && !keep.includes("ask_user_question") ? ["ask_user_question"] : [])];
+    session.addedTools = desired.filter((t) => !keep.includes(t));
+    const next = [...keep, ...session.addedTools, ...(restoreAsk && !keep.includes("ask_user_question") ? ["ask_user_question"] : [])];
     if (next.length !== active.length || next.some((t) => !active.includes(t))) pi.setActiveTools(next);
     display(ctx);
   }
@@ -577,23 +539,15 @@ export default function planExtension(pi: ExtensionAPI) {
       pi.sendUserMessage(`/plan-session ${payload}`, { expandPromptTemplates: true });
       return;
     }
-    pendingSessionSwitch = { planId: target.id, kickoff };
+    session.pendingSessionSwitch = { planId: target.id, kickoff };
   }
   function focus(ctx: ExtensionContext, p?: Plan, persist = true) {
-    handoff = undefined;
-    pendingSessionSwitch = undefined;
-    grant = undefined;
-    researchGrant = undefined;
-    advisoryGrant = undefined;
-    deepReviewGrant = undefined;
-    executing = picking = closing = previewed = reviewRequested = justArchived = false;
-    previewOps = undefined;
-    restoreError = undefined;
-    if (p || current) logEvent(ctx, p ?? current, persist ? "focus" : "restore", p ? "select" : "exit");
+    const previous = session.current;
     // 历史计划中的仅评审声明不能作为快捷执行入口的授权范围。
-    current = p?.scope && reviewOnly(p.scope) ? { ...p, scope: undefined, collaboration: undefined } : p;
-    if (current && writable(current)) {
-      advisoryGrant = loadAdvisoryState(current.id, ctx.cwd);
+    session.focus(p?.scope && reviewOnly(p.scope) ? { ...p, scope: undefined, collaboration: undefined } : p);
+    if (p || previous) logEvent(ctx, p ?? previous, persist ? "focus" : "restore", p ? "select" : "exit");
+    if (session.current && writable(session.current)) {
+      session.advisoryGrant = loadAdvisoryState(session.current.id, ctx.cwd);
     }
     if (persist) pi.appendEntry(key, p?.id ?? null);
     sync(ctx);
@@ -609,8 +563,8 @@ export default function planExtension(pi: ExtensionAPI) {
         if (!existsSync(dir(id, true))) p = load(id);
       } catch (err) {
         focus(ctx, undefined, false);
-        restoreError = String(err);
-        logEvent(ctx, undefined, "restore", "load", "error", category(restoreError));
+        session.restoreError = String(err);
+        logEvent(ctx, undefined, "restore", "load", "error", category(session.restoreError));
         display(ctx);
         ctx.ui.notify(`无法恢复，保持只读：${err}。可 /plan resume 或 /plan pause`, "error");
         return;
@@ -619,24 +573,15 @@ export default function planExtension(pi: ExtensionAPI) {
     focus(ctx, p, false);
   }
   function update(ctx: ExtensionContext, p: Plan, cause?: string) {
-    const prevStatus = current?.status;
     save(p);
-    if (current && current.status !== p.status) logEvent(ctx, p, "state", statusLabels[current.status], "ok", cause);
-    current = p;
-    const keepReviewFixExecution =
-      p.status === "acceptance_pending" &&
-      prevStatus === "acceptance_pending" &&
-      executing &&
-      grant?.cwd === ctx.cwd;
-    if (p.status !== "executing" && !keepReviewFixExecution) executing = false;
-    if (!executing && p.status !== "acceptance_pending") grant = undefined;
+    if (session.current && session.current.status !== p.status) logEvent(ctx, p, "state", statusLabels[session.current.status], "ok", cause);
+    session.updateCurrent(p, ctx.cwd);
     display(ctx);
   }
   // 工具内确认先结束本轮；Pi 的原生 compact 会 abort 正在运行的 agent。
-  let handoff: { plan: Plan; stage: "编写计划" | "开始实施"; message: string; running: boolean } | undefined;
   function prepareStage(ctx: ExtensionContext, message: string) {
     const plan = get();
-    const stage = executing ? "开始实施" : "编写计划";
+    const stage = session.executing ? "开始实施" : "编写计划";
     if (!autoCompact()) {
       logEvent(ctx, plan, "compact", stage, "skip");
       return false;
@@ -662,16 +607,16 @@ export default function planExtension(pi: ExtensionAPI) {
       logEvent(ctx, plan, "compact", stage, "skip");
       return false;
     }
-    handoff = { plan, stage, message, running: false };
+    session.handoff = { plan, stage, message, running: false };
     if (ctx.isIdle()) startCompact(ctx);
     return true;
   }
   function stopHandoff(ctx: ExtensionContext) {
-    const pending = handoff;
-    handoff = undefined;
-    if (!pending || pending.plan !== current) return;
-    logEvent(ctx, current, "compact", pending.stage, "cancel");
-    if (executing) {
+    const pending = session.handoff;
+    session.handoff = undefined;
+    if (!pending || pending.plan !== session.current) return;
+    logEvent(ctx, session.current, "compact", pending.stage, "cancel");
+    if (session.executing) {
       const next = { ...pending.plan };
       delete next.hasExecuted;
       approvePlan(ctx, next);
@@ -681,15 +626,15 @@ export default function planExtension(pi: ExtensionAPI) {
     }
   }
   function startCompact(ctx: ExtensionContext) {
-    const pending = handoff;
+    const pending = session.handoff;
     if (!pending || pending.running) return;
     const { plan, stage, message } = pending;
-    if (plan !== current || ctx.hasPendingMessages()) return stopHandoff(ctx);
+    if (plan !== session.current || ctx.hasPendingMessages()) return stopHandoff(ctx);
     pending.running = true;
     const finishStage = (result: "ok" | "error" | "skip") => {
-      if (handoff !== pending) return;
-      if (current !== plan || !ctx.isIdle() || ctx.hasPendingMessages()) return stopHandoff(ctx);
-      handoff = undefined;
+      if (session.handoff !== pending) return;
+      if (session.current !== plan || !ctx.isIdle() || ctx.hasPendingMessages()) return stopHandoff(ctx);
+      session.handoff = undefined;
       logEvent(ctx, plan, "compact", stage, result);
       const next = stage === "编写计划" ? planHandoff : `按需读取尚未在上下文中的实施计划或设计章节。${executionHandoff}`;
       pi.sendUserMessage(`${message}\n${next}`);
@@ -705,7 +650,7 @@ export default function planExtension(pi: ExtensionAPI) {
     });
   }
   pi.on("session_compact_failed", (e, ctx) => {
-    if (handoff?.running && e.reason === "manual" && e.aborted) stopHandoff(ctx);
+    if (session.handoff?.running && e.reason === "manual" && e.aborted) stopHandoff(ctx);
   });
   async function readDocForReview(ctx: ExtensionContext, p: Plan, stage: ReviewStage) {
     const docPath = p.documents[stage];
@@ -727,7 +672,7 @@ export default function planExtension(pi: ExtensionAPI) {
     return (p.reviews?.filter((r) => r.stage === stage).length ?? 0) + 1;
   }
   function rejectReview(ctx: ExtensionContext, p: Plan, stage: ReviewStage, reason: string) {
-    askCountThisTurn = 0;
+    session.askCountThisTurn = 0;
     const next = structuredClone(p);
     const entry = recordReview(next, stage, "rejected", reason);
     if (stage === "design") delete next.autoReviewed;
@@ -741,8 +686,8 @@ export default function planExtension(pi: ExtensionAPI) {
   function approveDesign(ctx: ExtensionContext, p: Plan, message: string, note?: string) {
     const result = designConfirmation(projectTaskReadModel(p));
     if (!result.allowed) throw new Error(result.reason);
-    researchGrant = undefined;
-    advisoryGrant = undefined;
+    session.researchGrant = undefined;
+    session.advisoryGrant = undefined;
     clearAdvisoryState(p.id);
     const skipCompact = Boolean(p.hasExecuted);
     const next = structuredClone(p);
@@ -757,7 +702,7 @@ export default function planExtension(pi: ExtensionAPI) {
     if (ready(p).execution.confirmOnly) {
       const approved = structuredClone(p);
       recordReview(approved, 'plan', 'approved');
-      grant = undefined;
+      session.revokeExecution();
       update(ctx, { ...approved, status: 'acceptance_pending', next: '计划已确认，无剩余实施项，请核对交付证据' }, 'plan_approved');
       return;
     }
@@ -804,10 +749,7 @@ export default function planExtension(pi: ExtensionAPI) {
       if (baseline) next.executionBaseline = baseline;
     }
     update(ctx, next, "plan_approved");
-    grant = { cwd: ctx.cwd, collaboration, ...(grantSpec ? { grantSpec } : {}) };
-    researchGrant = undefined;
-    deepReviewGrant = undefined;
-    executing = true;
+    session.authorize({ cwd: ctx.cwd, collaboration, ...(grantSpec ? { grantSpec } : {}) });
     logEvent(ctx, p, "authorization", source);
     display(ctx);
     return firstExecution && !!p.documents.plan && prepareStage(ctx, message);
@@ -839,47 +781,36 @@ export default function planExtension(pi: ExtensionAPI) {
   }
   const member = Boolean(process.env.PI_WARP_MEMBER);
   const managedMember = member && process.env.PI_WARP_MANAGED === "1";
-  let memberQuestionCancelled = false;
-  let stopped = false;
   pi.on("session_start", (_, ctx) => {
-    stopped = false;
+    session.stopped = false;
     return restore(ctx);
   });
   pi.on("session_tree", (_, ctx) => restore(ctx));
   pi.on("session_shutdown", (_, ctx) => {
-    stopped = true;
-    handoff = undefined;
-    pendingSessionSwitch = undefined;
-    current = undefined;
-    grant = undefined;
-    researchGrant = undefined;
-    advisoryGrant = undefined;
-    deepReviewGrant = undefined;
-    executing = picking = closing = previewed = false;
-    previewOps = undefined;
+    session.resetForShutdown();
     display(ctx);
   });
   pi.on("agent_settled", (event, ctx) => {
-    memberQuestionCancelled = false;
+    session.memberQuestionCancelled = false;
     if (event.aborted) {
       stopHandoff(ctx);
-      pendingSessionSwitch = undefined;
-    } else if (pendingSessionSwitch) {
-      const req = pendingSessionSwitch;
-      pendingSessionSwitch = undefined;
+      session.pendingSessionSwitch = undefined;
+    } else if (session.pendingSessionSwitch) {
+      const req = session.pendingSessionSwitch;
+      session.pendingSessionSwitch = undefined;
       const payload = req.kickoff ? `${req.planId}\n${req.kickoff}` : req.planId;
       pi.sendUserMessage(`/plan-session ${payload}`, { expandPromptTemplates: true });
     } else {
       startCompact(ctx);
     }
-    reviewRequested = justArchived = checkingWiki = false;
-    if (picking) {
-      picking = false;
+    session.reviewRequested = session.justArchived = session.checkingWiki = false;
+    if (session.picking) {
+      session.picking = false;
       sync(ctx);
-    } else if (current) display(ctx);
+    } else if (session.current) display(ctx);
   });
   pi.on("input", async (e, ctx) => {
-    if (handoff) stopHandoff(ctx);
+    if (session.handoff) stopHandoff(ctx);
     if (e.source === "interactive" && !e.streamingBehavior && !e.images?.length) {
       const planCommand = /^\s*\/plan(?:\s+([\s\S]*))?$/.exec(e.text);
       if (planCommand) {
@@ -887,8 +818,8 @@ export default function planExtension(pi: ExtensionAPI) {
         return { action: "handled" };
       }
     }
-    if (current && !executing && ctx.isIdle()) {
-      const p = current;
+    if (session.current && !session.executing && ctx.isIdle()) {
+      const p = session.current;
       try {
         if (p.status === "design_pending" && confirmsDesign(e)) {
           if (approveDesign(ctx, p, e.text)) return { action: "handled" };
@@ -905,7 +836,7 @@ export default function planExtension(pi: ExtensionAPI) {
             ["确认方案并附带说明继续", "仅作为反馈，暂不确认方案"],
             "permission",
           );
-          if (current !== p || !ctx.isIdle()) return;
+          if (session.current !== p || !ctx.isIdle()) return;
           if (choice === "确认方案并附带说明继续" && approveDesign(ctx, p, e.text)) return { action: "handled" };
         } else if (explicit(e) && (p.status === "design_pending" || canStart(p) || canResumeReviewFix(p))) {
           if (authorize(ctx, "input", e.text)) return { action: "handled" };
@@ -916,75 +847,36 @@ export default function planExtension(pi: ExtensionAPI) {
             ["确认并附带说明执行", "仅作为消息，暂不授权"],
             "permission",
           );
-          if (current !== p || !ctx.isIdle()) return;
+          if (session.current !== p || !ctx.isIdle()) return;
           if (choice === "确认并附带说明执行" && authorize(ctx, "input", e.text, p.scope, p.collaboration))
             return { action: "handled" };
         }
       } catch (err) {
-        logEvent(ctx, current, "authorization", "input", "error", category(String(err)));
+        logEvent(ctx, session.current, "authorization", "input", "error", category(String(err)));
         ctx.ui.notify(String(err), "warning");
         return { action: "handled" };
       }
     }
   });
   pi.on("before_agent_start", (e) => {
-    archiveScopeAskedThisTurn = gateBlockedThisTurn = bypassWikiConfirmedThisTurn = declinedWiki = false;
-    askCountThisTurn = 0;
-    if (checkingWiki) e.systemPromptOptions.sections[key] = "只读诊断：仅调用 plan_wiki check，展示结果后停止。";
-    else if (picking)
+    session.resetTurnFlags();
+    if (session.checkingWiki) e.systemPromptOptions.sections[key] = "只读诊断：仅调用 plan_wiki check，展示结果后停止。";
+    else if (session.picking)
       e.systemPromptOptions.sections[key] = "仅调用 plan_wiki pick，请用户选择需要接续的任务，无选择则停止。";
-    else if (current)
+    else if (session.current)
       e.systemPromptOptions.sections[key] =
-        instructions(current, executing) +
-        (referencesTask(current) ? "\n目标已给出 Wiki 任务标识。需要接续或保存到该目录时先调用 plan_wiki pick，唯一匹配直接接续，不要让用户输入命令或再选列表。" : "") +
-        (closing
-          ? previewed && previewOps !== undefined
+        instructions(session.current, session.executing) +
+        (referencesTask(session.current) ? "\n目标已给出 Wiki 任务标识。需要接续或保存到该目录时先调用 plan_wiki pick，唯一匹配直接接续，不要让用户输入命令或再选列表。" : "") +
+        (session.closing
+          ? session.previewed && session.previewOps !== undefined
             ? "\n已确认验收：直接调用 wiki_task_close_apply，taskId 与 actions 按已确认坐标，不改条目标题与路径。"
             : "\n仅处理结项：调用 plan_wiki preview，展示目标和建议变更。使用 wiki_task_close_apply，由守卫核对并在需要时请求批准，不另行询问。请显式传入当前 taskId 与确认的 actions，禁止 sourcePath。"
           : "");
   });
-  const guardStateAdapter = {
-    get current() { return current; },
-    set current(v) { current = v; },
-    get grant() { return grant; },
-    set grant(v) { grant = v; },
-    get researchGrant() { return researchGrant; },
-    set researchGrant(v) { researchGrant = v; },
-    get advisoryGrant() { return advisoryGrant; },
-    set advisoryGrant(v) { advisoryGrant = v; },
-    get deepReviewGrant() { return deepReviewGrant; },
-    set deepReviewGrant(v) { deepReviewGrant = v; },
-    get handoff() { return handoff; },
-    set handoff(v) { handoff = v; },
-    get executing() { return executing; },
-    set executing(v) { executing = v; },
-    get picking() { return picking; },
-    set picking(v) { picking = v; },
-    get closing() { return closing; },
-    set closing(v) { closing = v; },
-    get previewed() { return previewed; },
-    set previewed(v) { previewed = v; },
-    get previewOps() { return previewOps; },
-    set previewOps(v) { previewOps = v; },
-    get justArchived() { return justArchived; },
-    set justArchived(v) { justArchived = v; },
-    get archiveScopeAskedThisTurn() { return archiveScopeAskedThisTurn; },
-    set archiveScopeAskedThisTurn(v) { archiveScopeAskedThisTurn = v; },
-    get bypassWikiConfirmedThisTurn() { return bypassWikiConfirmedThisTurn; },
-    set bypassWikiConfirmedThisTurn(v) { bypassWikiConfirmedThisTurn = v; },
-    get checkingWiki() { return checkingWiki; },
-    set checkingWiki(v) { checkingWiki = v; },
-    get restoreError() { return restoreError; },
-    set restoreError(v) { restoreError = v; },
-    get memberQuestionCancelled() { return memberQuestionCancelled; },
-    set memberQuestionCancelled(v) { memberQuestionCancelled = v; },
-    pendingAdvisoryMembers,
-  } as unknown as PlanSessionState;
-
   pi.on("tool_call", (e, ctx) =>
     evaluateToolCall(e, ctx, {
       pi,
-      state: guardStateAdapter,
+      state: session,
       writer,
       choices,
       managedMember,
@@ -996,57 +888,57 @@ export default function planExtension(pi: ExtensionAPI) {
   pi.events.on(PI_EVENTS.WARP_POLICY, data => {
     const policy = data as WarpPolicySnapshot;
     policy.protocolVersion = PROTOCOL_VERSION;
-    policy.ready = !stopped && (member ? managedMember : Boolean(current));
+    policy.ready = !session.stopped && (member ? managedMember : Boolean(session.current));
     policy.taskPolicy = policy.ready;
     if (policy.ready && !member) {
-      if (executing && grant?.collaboration) {
-        policy.scope = current?.scope;
-        policy.grant = grant;
-      } else if (deepReviewGrant) {
-        policy.scope = deepReviewGrant.scope;
-        policy.grant = deepReviewGrant;
-        policy.memberBriefs = { reviewer: deepReviewGrant.brief };
-      } else if (advisoryGrant) {
-        policy.scope = advisoryGrant.scope;
-        policy.grant = advisoryGrant;
-        if (advisoryGrant.tools.size > 0) policy.allowedTools = [...advisoryGrant.tools];
+      if (session.executing && session.grant?.collaboration) {
+        policy.scope = session.current?.scope;
+        policy.grant = session.grant;
+      } else if (session.deepReviewGrant) {
+        policy.scope = session.deepReviewGrant.scope;
+        policy.grant = session.deepReviewGrant;
+        policy.memberBriefs = { reviewer: session.deepReviewGrant.brief };
+      } else if (session.advisoryGrant) {
+        policy.scope = session.advisoryGrant.scope;
+        policy.grant = session.advisoryGrant;
+        if (session.advisoryGrant.tools.size > 0) policy.allowedTools = [...session.advisoryGrant.tools];
         policy.memberBriefs = Object.fromEntries(
-          [...advisoryGrant.members.entries()].map(([memberName, state]) => [memberName, state.brief]),
+          [...session.advisoryGrant.members.entries()].map(([memberName, state]) => [memberName, state.brief]),
         );
-        if (advisoryGrant.barrier) policy.barrier = true;
+        if (session.advisoryGrant.barrier) policy.barrier = true;
       }
     }
   });
   pi.events.on(PI_EVENTS.PLAN_SNAPSHOT, data => {
     const snap = data as PlanSnapshot;
     snap.protocolVersion = PROTOCOL_VERSION;
-    snap.active = Boolean(current);
-    if (current) {
+    snap.active = Boolean(session.current);
+    if (session.current) {
       snap.plan = {
-        id: current.id,
-        ...(current.taskName ? { title: current.taskName } : {}),
-        goal: current.goal,
-        ...(current.originalGoal ? { originalGoal: current.originalGoal } : {}),
-        status: statusLabels[current.status],
-        depth: depthLabels[current.depth],
-        storage: current.storage,
-        documents: { ...current.documents },
-        milestoneCount: current.milestones.length,
-        completedMilestones: current.milestones.filter(m => Boolean(m.evidence && m.outcome !== "failed" && m.outcome !== "unverified")).length,
-        openQuestions: current.questions.length,
-        decisionCount: current.decisions.length,
-        ...(current.reviews?.length ? { reviewRounds: current.reviews.length } : {}),
+        id: session.current.id,
+        ...(session.current.taskName ? { title: session.current.taskName } : {}),
+        goal: session.current.goal,
+        ...(session.current.originalGoal ? { originalGoal: session.current.originalGoal } : {}),
+        status: statusLabels[session.current.status],
+        depth: depthLabels[session.current.depth],
+        storage: session.current.storage,
+        documents: { ...session.current.documents },
+        milestoneCount: session.current.milestones.length,
+        completedMilestones: session.current.milestones.filter(m => Boolean(m.evidence && m.outcome !== "failed" && m.outcome !== "unverified")).length,
+        openQuestions: session.current.questions.length,
+        decisionCount: session.current.decisions.length,
+        ...(session.current.reviews?.length ? { reviewRounds: session.current.reviews.length } : {}),
       };
       const grants: NonNullable<PlanSnapshot["grants"]> = {};
-      if (grant) grants.execution = { collaboration: grant.collaboration };
-      if (researchGrant) grants.research = { scope: researchGrant.scope, tools: [...researchGrant.tools] };
-      if (advisoryGrant) {
+      if (session.grant) grants.execution = { collaboration: session.grant.collaboration };
+      if (session.researchGrant) grants.research = { scope: session.researchGrant.scope, tools: [...session.researchGrant.tools] };
+      if (session.advisoryGrant) {
         grants.advisory = {
-          mode: advisoryGrant.mode,
-          scope: advisoryGrant.scope,
-          barrier: advisoryGrant.barrier,
-          tools: [...advisoryGrant.tools],
-          members: [...advisoryGrant.members.entries()].map(([memberName, state]) => ({
+          mode: session.advisoryGrant.mode,
+          scope: session.advisoryGrant.scope,
+          barrier: session.advisoryGrant.barrier,
+          tools: [...session.advisoryGrant.tools],
+          members: [...session.advisoryGrant.members.entries()].map(([memberName, state]) => ({
             name: memberName,
             ...(state.spec.role ? { role: state.spec.role } : {}),
             status: state.status,
@@ -1059,26 +951,26 @@ export default function planExtension(pi: ExtensionAPI) {
           })),
         };
       }
-      if (deepReviewGrant) grants.deepReview = { scope: deepReviewGrant.scope };
+      if (session.deepReviewGrant) grants.deepReview = { scope: session.deepReviewGrant.scope };
       if (Object.keys(grants).length) snap.grants = grants;
     }
   });
   pi.events.on(PI_EVENTS.WARP_DISPATCHED, data => {
-    if (!advisoryGrant) return;
+    if (!session.advisoryGrant) return;
     const d = data as Partial<WarpDispatchedEvent>;
-    const state = d.name ? advisoryGrant.members.get(d.name) : undefined;
+    const state = d.name ? session.advisoryGrant.members.get(d.name) : undefined;
     if (state) {
       state.status = "dispatched";
       state.taskId = d.taskId;
       delete state.abortReason;
-      if (current) saveAdvisoryState(current.id, advisoryGrant);
+      if (session.current) saveAdvisoryState(session.current.id, session.advisoryGrant);
     }
   });
   pi.events.on(PI_EVENTS.WARP_REPORTED, data => {
     const d = data as Partial<WarpReportedEvent>;
     const ok = d.status === "已回报" && (!d.progress || d.progress.state === "completed");
     logWarpEvent(
-      current,
+      session.current,
       d.name ? `report:${d.name}` : "report",
       ok ? "ok" : "error",
       d.status && d.status !== "已回报" ? d.status : d.progress?.state,
@@ -1090,21 +982,21 @@ export default function planExtension(pi: ExtensionAPI) {
         ...(d.usage?.turns !== undefined ? { turns: d.usage.turns } : {}),
       },
     );
-    if (current && writable(current) && typeof d.usage?.cost === "number" && d.usage.cost > 0) {
-      const nextCost = Number(((current.governance?.totalCostUsd ?? 0) + d.usage.cost).toFixed(4));
-      current.governance = { ...(current.governance ?? {}), totalCostUsd: nextCost };
-      save(current);
+    if (session.current && writable(session.current) && typeof d.usage?.cost === "number" && d.usage.cost > 0) {
+      const nextCost = Number(((session.current.governance?.totalCostUsd ?? 0) + d.usage.cost).toFixed(4));
+      session.current.governance = { ...(session.current.governance ?? {}), totalCostUsd: nextCost };
+      save(session.current);
     }
-    if (current && deepReviewGrant && d.reviewVerdict) {
-      const gov = resolveGovernancePolicy(current);
+    if (session.current && session.deepReviewGrant && d.reviewVerdict) {
+      const gov = resolveGovernancePolicy(session.current);
       const normalized = normalizeReviewVerdict(d.reviewVerdict, gov.tier);
       const staleDesign =
-        deepReviewGrant.stage === "design" &&
-        deepReviewGrant.baseDesignVersion !== undefined &&
-        current.designVersion !== undefined &&
-        current.designVersion > deepReviewGrant.baseDesignVersion;
+        session.deepReviewGrant.stage === "design" &&
+        session.deepReviewGrant.baseDesignVersion !== undefined &&
+        session.current.designVersion !== undefined &&
+        session.current.designVersion > session.deepReviewGrant.baseDesignVersion;
       const stalePrefix = staleDesign
-        ? `⚠️ [已过期裁决：本评审基于 design v${deepReviewGrant.baseDesignVersion}，当前技术方案已更新至 v${current.designVersion}，此裁决不可视为最新版已通过]\n`
+        ? `⚠️ [已过期裁决：本评审基于 design v${session.deepReviewGrant.baseDesignVersion}，当前技术方案已更新至 v${session.current.designVersion}，此裁决不可视为最新版已通过]\n`
         : "";
       pi.sendMessage(
         {
@@ -1117,23 +1009,23 @@ export default function planExtension(pi: ExtensionAPI) {
             ...(staleDesign
               ? {
                   stale: true,
-                  baseDesignVersion: deepReviewGrant.baseDesignVersion,
-                  currentDesignVersion: current.designVersion,
+                  baseDesignVersion: session.deepReviewGrant.baseDesignVersion,
+                  currentDesignVersion: session.current.designVersion,
                 }
               : {}),
           },
         },
         { triggerTurn: false, deliverAs: "followUp" },
       );
-    } else if (current && deepReviewGrant && !d.reviewVerdict && d.text) {
-      const gov = resolveGovernancePolicy(current);
+    } else if (session.current && session.deepReviewGrant && !d.reviewVerdict && d.text) {
+      const gov = resolveGovernancePolicy(session.current);
       const staleDesign =
-        deepReviewGrant.stage === "design" &&
-        deepReviewGrant.baseDesignVersion !== undefined &&
-        current.designVersion !== undefined &&
-        current.designVersion > deepReviewGrant.baseDesignVersion;
+        session.deepReviewGrant.stage === "design" &&
+        session.deepReviewGrant.baseDesignVersion !== undefined &&
+        session.current.designVersion !== undefined &&
+        session.current.designVersion > session.deepReviewGrant.baseDesignVersion;
       const stalePrefix = staleDesign
-        ? `⚠️ [已过期评审回复：基于 design v${deepReviewGrant.baseDesignVersion}，当前已更新至 v${current.designVersion}]\n`
+        ? `⚠️ [已过期评审回复：基于 design v${session.deepReviewGrant.baseDesignVersion}，当前已更新至 v${session.current.designVersion}]\n`
         : "";
       pi.sendMessage(
         {
@@ -1146,8 +1038,8 @@ export default function planExtension(pi: ExtensionAPI) {
             ...(staleDesign
               ? {
                   stale: true,
-                  baseDesignVersion: deepReviewGrant.baseDesignVersion,
-                  currentDesignVersion: current.designVersion,
+                  baseDesignVersion: session.deepReviewGrant.baseDesignVersion,
+                  currentDesignVersion: session.current.designVersion,
                 }
               : {}),
           },
@@ -1155,43 +1047,43 @@ export default function planExtension(pi: ExtensionAPI) {
         { triggerTurn: false, deliverAs: "followUp" },
       );
     }
-    if (!advisoryGrant) return;
-    const state = d.name ? advisoryGrant.members.get(d.name) : undefined;
+    if (!session.advisoryGrant) return;
+    const state = d.name ? session.advisoryGrant.members.get(d.name) : undefined;
     if (state?.status === "dispatched" && state.taskId === d.taskId) {
       state.status = ok ? "reported" : "aborted";
       if (d.text && d.name) state.extracted = extractReportLedger(d.name, d.text);
-      if (current) saveAdvisoryState(current.id, advisoryGrant);
+      if (session.current) saveAdvisoryState(session.current.id, session.advisoryGrant);
     }
   });
   pi.events.on(PI_EVENTS.WARP_ABORTED, data => {
-    if (!advisoryGrant) return;
+    if (!session.advisoryGrant) return;
     const d = data as Partial<WarpAbortedEvent>;
-    const state = d.name ? advisoryGrant.members.get(d.name) : undefined;
+    const state = d.name ? session.advisoryGrant.members.get(d.name) : undefined;
     if (state?.status === "dispatched" && state.taskId === d.taskId && d.reason !== "manual") {
       state.status = "aborted";
       state.abortReason = d.reason;
-      if (current) saveAdvisoryState(current.id, advisoryGrant);
+      if (session.current) saveAdvisoryState(session.current.id, session.advisoryGrant);
     }
   });
   pi.on("turn_end", ({ message }) => {
-    if (!current || !writable(current) || message.role !== "assistant") return;
+    if (!session.current || !writable(session.current) || message.role !== "assistant") return;
     const turnCost = (message as { usage?: { cost?: { total?: number } } }).usage?.cost?.total;
     if (typeof turnCost !== "number" || turnCost <= 0) return;
-    const nextCost = Number(((current.governance?.totalCostUsd ?? 0) + turnCost).toFixed(4));
-    current.governance = { ...(current.governance ?? {}), totalCostUsd: nextCost };
+    const nextCost = Number(((session.current.governance?.totalCostUsd ?? 0) + turnCost).toFixed(4));
+    session.current.governance = { ...(session.current.governance ?? {}), totalCostUsd: nextCost };
   });
   pi.on("tool_result", (e, ctx) => {
     if (managedMember && e.toolName === "ask_user_question" && e.details && typeof e.details === "object" &&
-        "status" in e.details && e.details.status === "cancelled") memberQuestionCancelled = true;
+        "status" in e.details && e.details.status === "cancelled") session.memberQuestionCancelled = true;
     const planTool = tools.includes(e.toolName);
-    if (planTool || (current && ["wiki_task_write", "wiki_task_close_preview", "wiki_task_close_apply"].includes(e.toolName))) {
+    if (planTool || (session.current && ["wiki_task_write", "wiki_task_close_preview", "wiki_task_close_apply"].includes(e.toolName))) {
       const op = e.input.action;
       const allowed = ["checkpoint", "ask", "request_research", "request_advisory", "finish_advisory", "set_goal", "split", "request_design", "request_execution", "propose", "verify", "accept", "replan", "pick", "preview", "check"];
       const action = typeof op === "string" && allowed.includes(op) ? `${e.toolName}.${op}` : e.toolName;
       const text = e.content[0]?.type === "text" ? e.content[0].text : "";
-      logEvent(ctx, current, planTool ? "tool" : "wiki", action, e.isError ? "error" : "ok", e.isError ? category(text) : undefined);
+      logEvent(ctx, session.current, planTool ? "tool" : "wiki", action, e.isError ? "error" : "ok", e.isError ? category(text) : undefined);
     }
-    if (!current || !closing || e.toolName !== "wiki_task_close_apply" || e.isError) return;
+    if (!session.current || !session.closing || e.toolName !== "wiki_task_close_apply" || e.isError) return;
     const details: unknown = e.details;
     if (
       details &&
@@ -1199,14 +1091,14 @@ export default function planExtension(pi: ExtensionAPI) {
       "archivedTo" in details &&
       typeof details.archivedTo === "string" &&
       "taskId" in details &&
-      details.taskId === current.taskId
+      details.taskId === session.current.taskId
     ) {
-      const p = structuredClone(current);
+      const p = structuredClone(session.current);
       p.archivedTo = details.archivedTo;
       for (const [k, path] of Object.entries(p.documents))
         p.documents[k] = path.replace(`workspace/active/${p.taskId}`, details.archivedTo);
       finish(ctx, p);
-      justArchived = true;
+      session.justArchived = true;
     }
   });
 
@@ -1217,8 +1109,8 @@ export default function planExtension(pi: ExtensionAPI) {
     description: "仅在用户通过 /plan 发起独立评审后调用一次，使用独立上下文，不执行工具。",
     parameters: Type.Object({}),
     async execute(_id, _args, _signal, _on, ctx) {
-      if (!reviewRequested) throw new Error("需要用户从 /plan review 发起独立评审");
-      reviewRequested = false;
+      if (!session.reviewRequested) throw new Error("需要用户从 /plan review 发起独立评审");
+      session.reviewRequested = false;
       return output(await review(pi, ctx, get()));
     },
   });
@@ -1323,9 +1215,9 @@ export default function planExtension(pi: ExtensionAPI) {
                 : "cancel",
     );
     if (choice === "在网页中查看并审核") {
-      if (current !== p) throw new Error("规划已变化，请重新核对技术方案");
+      if (session.current !== p) throw new Error("规划已变化，请重新核对技术方案");
       const res = await openWebReviewForStage(ctx, p, "design", scope);
-      if (current !== p) throw new Error("规划已变化，请重新核对技术方案");
+      if (session.current !== p) throw new Error("规划已变化，请重新核对技术方案");
       if (res.status === "approved") {
         logEvent(ctx, p, "interaction", "design", "approve");
         const msg = res.note ? `技术方案已通过审核（附注：${res.note}）。` : "技术方案已通过审核。";
@@ -1337,18 +1229,18 @@ export default function planExtension(pi: ExtensionAPI) {
         const entry = rejectReview(ctx, p, "design", res.reason);
         return output(`技术方案第 ${entry.round} 轮审核未通过（已退回规划中，未确认方案，不授权执行），请根据以下审核意见修订技术方案后重新发起确认：\n${res.reason}`);
       }
-      gateBlockedThisTurn = true;
+      session.gateBlockedThisTurn = true;
       return output("保留方案，暂不继续，不再追问。");
     }
     if (choice === "独立评审方案") {
-      if (current !== p) throw new Error("规划已变化，请重新核对技术方案");
+      if (session.current !== p) throw new Error("规划已变化，请重新核对技术方案");
       const report = await review(pi, ctx, p);
       return output(
         `独立评审结果（尚未确认方案，不编写实施计划）：\n\n${report}\n\n请向用户展示以上评审结论；若有阻断级问题，先按结论修订技术方案再重新发起 request_design，无阻断问题则展示结论后直接调用 request_design 返回原方案确认面板，不另行询问。`,
       );
     }
     if (deepLabel && choice === deepLabel) {
-      if (current !== p) throw new Error("规划已变化，请重新核对技术方案");
+      if (session.current !== p) throw new Error("规划已变化，请重新核对技术方案");
       return output(grantDeepReview(ctx, p, "design"));
     }
     if (choice === "调整方案") {
@@ -1358,14 +1250,14 @@ export default function planExtension(pi: ExtensionAPI) {
         const entry = rejectReview(ctx, p, "design", feedback);
         return output(`技术方案第 ${entry.round} 轮审核未通过（已退回规划中，未确认方案，不授权执行），请根据以下审核意见修订技术方案后重新发起确认：\n${feedback}`);
       }
-      gateBlockedThisTurn = true;
+      session.gateBlockedThisTurn = true;
       return output("等待用户补充调整意见，本轮不再追问。");
     }
     if (choice !== "确认方案并编写实施计划") {
-      gateBlockedThisTurn = true;
+      session.gateBlockedThisTurn = true;
       return output("保留方案，暂不继续，不再追问。");
     }
-    if (current !== p) throw new Error("规划已变化，请重新核对技术方案");
+    if (session.current !== p) throw new Error("规划已变化，请重新核对技术方案");
     if (approveDesign(ctx, p, "技术方案已确认。")) return { ...output("已确认，等待阶段压缩后继续。"), terminate: true };
     return output(`技术方案已确认。${planHandoff}`);
   }
@@ -1436,7 +1328,7 @@ export default function planExtension(pi: ExtensionAPI) {
           const kickoff = reused
             ? `已在新会话中接续子规划「${label(child)}」。请先读取当前子规划与父规划参考文档，继续推进。`
             : buildChildKickoff(child);
-          pendingSessionSwitch = { planId: child.id, kickoff };
+          session.pendingSessionSwitch = { planId: child.id, kickoff };
           logEvent(ctx, child, "interaction", "split_launch", reused ? "resume" : "spawn");
           return {
             ...output(
@@ -1459,7 +1351,7 @@ export default function planExtension(pi: ExtensionAPI) {
             `目标：${ws.goal}\n继承父规划已定决策：${u.inheritDecisions === false ? "否" : `是（${next.decisions.length} 条）`}`,
           );
           if (!ok) {
-            gateBlockedThisTurn = true;
+            session.gateBlockedThisTurn = true;
             return output(`已保存子块拆解清单，暂未启动「${ws.title}」。可随时运行 /plan split 启动。`);
           }
           return spawnAndQueue(targetIdx);
@@ -1478,7 +1370,7 @@ export default function planExtension(pi: ExtensionAPI) {
         ].join("\n");
         const picked = await choose(ctx, panelTitle, [...optionList, stayOption]);
         if (!picked || picked === stayOption) {
-          gateBlockedThisTurn = true;
+          session.gateBlockedThisTurn = true;
           return output(`已保存 ${workstreams.length} 个子块拆解清单。可随时通过 /plan split 选择任一块在新会话中启动。`);
         }
         const pickedIdx = optionList.indexOf(picked);
@@ -1486,10 +1378,10 @@ export default function planExtension(pi: ExtensionAPI) {
         return output(`已保存 ${workstreams.length} 个子块拆解清单。`);
       }
       if (u.action === "accept") {
-        if (gateBlockedThisTurn) throw new Error("本轮已暂缓或仅通过代码验收，不再发起验收。");
+        if (session.gateBlockedThisTurn) throw new Error("本轮已暂缓或仅通过代码验收，不再发起验收。");
         let p = get();
         const children = childResults(p);
-        const facts = acceptanceFacts(projectTaskReadModel(p, { current, executing, grant, cwd: ctx.cwd }), children);
+        const facts = acceptanceFacts(session.readModel(p, ctx.cwd), children);
         const eligibility = acceptance(facts, u.gapNotes);
         if (!eligibility.allowed) throw new Error(eligibility.reason);
         const { aggregate, researchOnly, gaps, partial } = facts;
@@ -1514,10 +1406,10 @@ export default function planExtension(pi: ExtensionAPI) {
             ...(u.verdict ? { verdict: u.verdict } : {}),
             ...(u.verdictNote?.trim() ? { verdictNote: u.verdictNote.trim() } : {}),
           };
-          const keepExec = executing;
+          const keepExec = session.executing;
           update(ctx, withVerdict);
           if (keepExec) {
-            executing = true;
+            session.executing = true;
             display(ctx);
           }
           p = withVerdict;
@@ -1542,7 +1434,7 @@ export default function planExtension(pi: ExtensionAPI) {
         const diffScan = researchOnly ? undefined : scanWorkspaceDiff(ctx.cwd, p.executionBaseline);
         function checkDelivery() {
           if (children.lines.length && children.lines.join('\n') !== childResults(p).lines.join('\n')) throw new Error('子规划结果已变化，请重新核对后验收');
-          if (current !== p || (!researchOnly && currentFp !== computeWorkspaceDiffFingerprint(ctx.cwd))) throw new Error('交付已变化，请重新核对后验收');
+          if (session.current !== p || (!researchOnly && currentFp !== computeWorkspaceDiffFingerprint(ctx.cwd))) throw new Error('交付已变化，请重新核对后验收');
         }
         const head = [
           `验收并结项 · ${label(p)}`,
@@ -1563,9 +1455,9 @@ export default function planExtension(pi: ExtensionAPI) {
           if (!hasConflicts) body += "\n" + closeContent;
         }
         const deferAcceptance = () => {
-          gateBlockedThisTurn = true;
-          executing = false;
-          if (partial) grant = undefined;
+          session.gateBlockedThisTurn = true;
+          if (partial) session.revokeExecution();
+          else session.pauseExecution();
           display(ctx);
           return output(partial ? "未通过项已保留，暂停执行，未归档。" : "保持待验收只读，未归档。");
         };
@@ -1593,28 +1485,28 @@ export default function planExtension(pi: ExtensionAPI) {
           update(ctx, done, "accepted");
           if (!done.taskId) {
             finish(ctx, get());
-            justArchived = true;
+            session.justArchived = true;
             return output("已验收并归档本地规划。");
           }
-          closing = true;
-          previewed = true;
-          previewOps = nextOps;
+          session.closing = true;
+          session.previewed = true;
+          session.previewOps = nextOps;
           return output(
             `已确认验收。调用 wiki_task_close_apply：taskId=${done.taskId}，actions 按以下最终坐标填写，taskId 仅传顶层，单来源可省 sourceDocs，保留多来源并补充提炼正文；无动作传 []：\n${nextOps}`,
           );
         };
         const acceptCodeOnly = (plan: Plan, note?: string) => {
           checkDelivery();
-          gateBlockedThisTurn = true;
+          session.gateBlockedThisTurn = true;
           const next = structuredClone(plan);
           recordReview(next, "acceptance", "approved", note || "代码验收通过（暂不归档）");
           next.codeAccepted = true;
           next.status = "acceptance_pending";
           next.next = "代码验收已通过（暂未归档），可按约定完成提交/推送或联调后再次调用 plan_record accept 结项归档";
-          const keepExec = grant?.cwd === ctx.cwd;
+          const keepExec = session.grant?.cwd === ctx.cwd;
           update(ctx, next, "code_accepted");
           if (keepExec) {
-            executing = true;
+            session.executing = true;
             display(ctx);
           }
           return output(
@@ -1624,8 +1516,8 @@ export default function planExtension(pi: ExtensionAPI) {
         const reenterForFeedback = async (plan: Plan, feedback: string) => {
           const next = structuredClone(plan);
           const entry = recordReview(next, "acceptance", "rejected", feedback);
-          if (grant?.cwd === ctx.cwd) {
-            executing = true;
+          if (session.grant?.cwd === ctx.cwd) {
+            session.executing = true;
             update(ctx, next, "acceptance_rejected");
             display(ctx);
             return output(
@@ -1640,14 +1532,14 @@ export default function planExtension(pi: ExtensionAPI) {
               ["确认并执行", "暂不执行"],
               "permission",
             );
-            if (current !== next) throw new Error("规划已变化，请重新核对执行范围");
+            if (session.current !== next) throw new Error("规划已变化，请重新核对执行范围");
             if (reconfirm === "确认并执行") {
               authorize(ctx, 'dialog', feedback, next.scope, next.collaboration, undefined, next.grantSpec);
               return output(
                 `代码验收第 ${entry.round} 轮提出以下修改意见，已重新核对范围并进入执行模式，请原地补修并复验（无需修改实施计划，verify 用 affected 标明全部补修项）：\n${feedback}`,
               );
             }
-            gateBlockedThisTurn = true;
+            session.gateBlockedThisTurn = true;
             return output(`代码验收第 ${entry.round} 轮修改意见已记录，但暂未恢复执行授权（保持只读）：\n${feedback}`);
           }
           return output(
@@ -1704,14 +1596,14 @@ export default function planExtension(pi: ExtensionAPI) {
                       : "defer",
           diffScan?.assessment.level,
         );
-        if (current !== p) throw new Error("规划已变化，请重新核对");
+        if (session.current !== p) throw new Error("规划已变化，请重新核对");
         if ((partial || aggregate) && choice && !options.includes(choice)) throw new Error('存在遗留，不能标记通过');
         if (choice === iterateOption) {
           return finalizeArchiveAndIterate(p);
         }
         if (choice === webOption) {
           const res = await openWebAcceptance(ctx, p, diffScan, closeContent, hasConflicts);
-          if (current !== p) throw new Error("规划已变化，请重新核对");
+          if (session.current !== p) throw new Error("规划已变化，请重新核对");
           if (res.status === "approved") {
             logEvent(ctx, p, "interaction", "accept", hasConflicts ? "resolve_conflicts" : "approve", diffScan?.assessment.level);
             return finalizeArchive(p, res.note);
@@ -1734,7 +1626,7 @@ export default function planExtension(pi: ExtensionAPI) {
             await ctx.ui.input("请输入代码修改意见（将原地补修并复验，不修改实施计划）：", undefined, { signal: ctx.signal })
           )?.trim();
           if (feedback) return reenterForFeedback(p, feedback);
-          gateBlockedThisTurn = true;
+          session.gateBlockedThisTurn = true;
           return output("等待用户补充修改意见，本轮不再追问。");
         }
         if (choice !== closeOption && choice !== "回到执行模式补充验证") {
@@ -1744,8 +1636,8 @@ export default function planExtension(pi: ExtensionAPI) {
           const next = structuredClone(p);
           next.status = "executing";
           if (next.autoReviewed) delete next.autoReviewed.execution;
-          if (grant?.cwd === ctx.cwd) {
-            executing = true;
+          if (session.grant?.cwd === ctx.cwd) {
+            session.executing = true;
             update(ctx, next);
             display(ctx);
             return output("已回到执行模式，范围与决策不变；补充验证后用 plan_record verify 记录。");
@@ -1758,12 +1650,12 @@ export default function planExtension(pi: ExtensionAPI) {
               ["确认并执行", "暂不执行"],
               "permission",
             );
-            if (current !== next) throw new Error("规划已变化，请重新核对执行范围");
+            if (session.current !== next) throw new Error("规划已变化，请重新核对执行范围");
             if (reconfirm === "确认并执行") {
               authorize(ctx, 'dialog', '补充验证', next.scope, next.collaboration, undefined, next.grantSpec);
               return output("已重新核对范围并回到执行模式，补充验证后用 plan_record verify 记录。");
             }
-            gateBlockedThisTurn = true;
+            session.gateBlockedThisTurn = true;
             return output("暂不执行，保持只读；如需恢复执行可调用 plan_record request_execution 或按 F6。");
           }
           return output("当前会话没有原授权，保持只读，请用 plan_record request_execution 提供执行范围后恢复执行。");
@@ -1771,35 +1663,35 @@ export default function planExtension(pi: ExtensionAPI) {
         return finalizeArchive(p);
       }
       if (u.action === "request_research") {
-        if (gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
+        if (session.gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
         const p = get();
-        if (executing || !needsDesign(p)) throw new Error("仅在调研/技术方案规划阶段可申请调研期临时只读放行");
+        if (session.executing || !needsDesign(p)) throw new Error("仅在调研/技术方案规划阶段可申请调研期临时只读放行");
         if (!u.scope || !u.tools?.length) throw new Error("request_research 必须提供 scope 与 tools");
         if (u.tools.some((t) => researchForbidden.has(t)))
           throw new Error("调研期临时放行仅限外部只读工具，不支持写入、命令或派工工具");
         const title = [`调研期只读工具放行 · ${label(p)}`, `工作目录：${ctx.cwd}`, `放行工具：${u.tools.join("、")}`, `只读范围：${u.scope}`].join("\n");
         if (!ctx.hasUI) {
-          gateBlockedThisTurn = true;
+          session.gateBlockedThisTurn = true;
           return output(`${title}\n当前无交互界面，未放行外部工具，请仅使用本地只读工具完成调研。`);
         }
         const choice = await choose(ctx, title, ["允许调研只读访问", "拒绝，仅用本地资料"], "permission");
         logEvent(ctx, p, "interaction", "research", choice === "允许调研只读访问" ? "approve" : "cancel");
-        if (current !== p) throw new Error("规划已变化，请重新核对");
+        if (session.current !== p) throw new Error("规划已变化，请重新核对");
         if (choice !== "允许调研只读访问") {
-          gateBlockedThisTurn = true;
+          session.gateBlockedThisTurn = true;
           return output("用户未授权外部调研工具，请仅使用本地只读工具完成调研，不再追问。");
         }
-        researchGrant = { cwd: ctx.cwd, tools: new Set(u.tools), scope: u.scope };
+        session.researchGrant = { cwd: ctx.cwd, tools: new Set(u.tools), scope: u.scope };
         return output(`已授予调研期临时只读访问（${u.tools.join("、")}），仅限当前会话与调研阶段，进入实施计划后自动收回。请严格按以下范围执行只读查证：${u.scope}`);
       }
       if (u.action === "finish_advisory") {
         if (member) throw new Error("仅主控可结束会诊");
         const p = get();
-        if (!advisoryGrant) return output("无活动会诊，无需撤权。");
-        const pending = pendingAdvisoryMembers();
+        if (!session.advisoryGrant) return output("无活动会诊，无需撤权。");
+        const pending = session.pendingAdvisoryMembers();
         if (pending.length) throw new Error(`仍有未回报成员：${pending.join("、")}，等待终态后再收尾。`);
         const reasons = { timeout: "无进展超时", crashed: "离线或进程异常退出", closed: "成员已关闭" };
-        const outcomes = [...advisoryGrant.members].map(([name, m]) => {
+        const outcomes = [...session.advisoryGrant.members].map(([name, m]) => {
           if (m.status === "approved") return `${name}：未派发`;
           if (m.status === "reported") return `${name}：已回报`;
           return `${name}：${m.abortReason ? reasons[m.abortReason] : "失败、中止或未完成"}`;
@@ -1808,9 +1700,9 @@ export default function planExtension(pi: ExtensionAPI) {
         return output(`会诊授权已撤销，已请求关闭本轮派发过的共享成员，原目标不变。${outcomes.join("；")}。失败不算证据，不自动重派。必要时在只读范围内补查；原目标明确且证据充分时直接继续原任务，无需重新立项。`);
       }
       if (u.action === "request_advisory") {
-        if (gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
+        if (session.gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
         const p = get();
-        if (executing || !writable(p)) throw new Error("仅在只读规划、修订或待验收阶段可发起动态专家团或调研团");
+        if (session.executing || !writable(p)) throw new Error("仅在只读规划、修订或待验收阶段可发起动态专家团或调研团");
         if (!u.scope) throw new Error("request_advisory 必须提供 scope 说明本次会诊/调研聚焦范围");
         const allowedTools = u.tools?.map(t => t.trim()).filter(Boolean);
         if (allowedTools?.some(t => researchForbidden.has(t)))
@@ -1820,11 +1712,11 @@ export default function planExtension(pi: ExtensionAPI) {
         const advisors = normalizeAdvisors(u.advisors as AdvisorSpec[]);
         if (!advisors.length || advisors.length !== u.advisors.length) throw new Error("每位成员需包含有效的 role 与 focus");
         const prompt = await confirmAdvisory(ctx, p, advisors, u.scope, mode, "动态定制", allowedTools);
-        if (!prompt) gateBlockedThisTurn = true;
+        if (!prompt) session.gateBlockedThisTurn = true;
         return output(prompt ?? "用户暂缓研究，保持只读，不再追问。");
       }
       if (u.action === "request_design") {
-        if (gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
+        if (session.gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
         const p = get();
         if (!u.scope) throw new Error("request_design 必须提供 scope 概述技术方案要点与关键取舍");
         if (p.questions.length) {
@@ -1842,40 +1734,39 @@ export default function planExtension(pi: ExtensionAPI) {
         const candidate = { ...p, scope, grantSpec, collaboration };
         const title = executionTitle(candidate, ctx.cwd, scope);
         if (!ctx.hasUI) {
-          gateBlockedThisTurn = true;
+          session.gateBlockedThisTurn = true;
           update(ctx, candidate);
           return output(`${title}\n尚未授权。请展示上述范围，邀请用户回复“按计划执行”。`);
         }
         const options = ['确认并执行', '调整方案', '暂不执行'];
         const choice = await choose(ctx, title, options, 'permission');
         logEvent(ctx, p, 'interaction', 'execution', choice ? `option_${options.indexOf(choice) + 1}` : 'cancel');
-        if (current !== p) throw new Error('规划已变化，请重新核对执行范围');
+        if (session.current !== p) throw new Error('规划已变化，请重新核对执行范围');
         if (choice === '确认并执行') return executeApproved(ctx, scope, collaboration, undefined, grantSpec);
         if (choice !== '调整方案') {
-          gateBlockedThisTurn = true;
+          session.gateBlockedThisTurn = true;
           return output('暂不执行，保留计划并停止，不再追问。');
         }
         if (!p.hasExecuted && !p.documents.plan && !p.documents.design) withdrawSimpleProposal(ctx, p);
         const feedback = (await ctx.ui.input('请输入调整意见（留空则由对话补充）：', undefined, { signal: ctx.signal }))?.trim();
-        if (!feedback) gateBlockedThisTurn = true;
+        if (!feedback) session.gateBlockedThisTurn = true;
         return output(feedback ? `未授权执行，请根据以下意见调整后重新申请：\n${feedback}` : '未授权，等待用户补充意见，本轮不再追问。');
       };
       if (u.action === "request_execution") {
-        if (gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
+        if (session.gateBlockedThisTurn) throw new Error("本轮已处理确认或暂缓，请先响应用户反馈，不再重复弹窗。");
         let p = get();
         ready(p);
         if (!u.scope || reviewOnly(u.scope)) throw new Error("scope 只写批准后允许执行的操作、影响和停止点，不能填仅审阅计划、不执行");
-        if (executing) {
+        if (session.executing) {
           if (!u.replaceScope) throw new Error("已在执行中。原计划不变，仅更换授权请用 request_execution 并传 replaceScope:true；修改计划才用 replan");
-          executing = false;
-          grant = undefined;
+          session.revokeExecution();
           p = { ...p, status: p.milestones.some((m) => !m.evidence) ? "ready" : "acceptance_pending", scope: undefined, grantSpec: undefined, collaboration: undefined, next: "" };
           update(ctx, p);
         }
         return confirmExecution(u.scope, u.collaboration, u.grantSpec);
       }
-      if ((u.action === "ask" || u.action === "set_goal") && advisoryGrant) {
-        const pending = pendingAdvisoryMembers();
+      if ((u.action === "ask" || u.action === "set_goal") && session.advisoryGrant) {
+        const pending = session.pendingAdvisoryMembers();
         if (pending.length > 0) {
           throw new Error(
             `调研/会诊团仍有未回报成员（${pending.join("、")}），请等待全员汇合回报后再发起立项决策或锁定目标；如需中止卡住成员请调用 agent_abort`,
@@ -1883,14 +1774,14 @@ export default function planExtension(pi: ExtensionAPI) {
         }
       }
       if (u.action === "ask") {
-        if (gateBlockedThisTurn) throw new Error("用户已暂缓，本轮不再弹窗或文字追问。");
-        if (askCountThisTurn >= 2) {
+        if (session.gateBlockedThisTurn) throw new Error("用户已暂缓，本轮不再弹窗或文字追问。");
+        if (session.askCountThisTurn >= 2) {
           throw new Error("本轮已达到弹窗提问上限，不再重复弹窗。若仍有阻塞设计的未决问题，请在正文简洁列出该问题与推荐选项，等用户下一轮回复后再继续。");
         }
-        askCountThisTurn += 1;
+        session.askCountThisTurn += 1;
       }
       if (u.action === 'propose') {
-        if (gateBlockedThisTurn) throw new Error('本轮已暂缓，不再提交或请求执行。');
+        if (session.gateBlockedThisTurn) throw new Error('本轮已暂缓，不再提交或请求执行。');
         checkFormalPlan(get(), u.grantSpec);
         await checkDocumentCoverage(ctx, get());
       }
@@ -1900,7 +1791,7 @@ export default function planExtension(pi: ExtensionAPI) {
           throw new Error("技术方案已更新，当前实施计划基于旧版设计尚未同步。请先读取最新技术方案并更新实施计划，再调用 propose。");
         }
         if (cur.documents.plan && u.milestones?.length && cur.depth !== "light") {
-          let planText = latestPlanContent.get(cur.id);
+          let planText = session.latestPlanContent.get(cur.id);
           if (planText === undefined) {
             try {
               planText = (await readDocForReview(ctx, cur, "plan")).markdown;
@@ -1945,17 +1836,17 @@ export default function planExtension(pi: ExtensionAPI) {
               "governance_circuit_breaker",
               choice === optDirect ? "continue_direct" : choice === optFreeze ? "freeze" : choice === optStop ? "stop" : "cancel",
             );
-            if (current !== cur) throw new Error("规划已变化，请重新核对");
+            if (session.current !== cur) throw new Error("规划已变化，请重新核对");
             if (choice === optStop) {
               const cancelled = structuredClone(cur);
               cancelled.status = "cancelled";
               cancelled.next = "";
               finish(ctx, cancelled);
-              gateBlockedThisTurn = true;
+              session.gateBlockedThisTurn = true;
               return output("已按用户选择终止止损并归档取消当前规划。");
             }
             if (choice !== optDirect) {
-              gateBlockedThisTurn = true;
+              session.gateBlockedThisTurn = true;
               return output("已冻结当前方案，未执行 replan。请按现有计划或已定决策继续推进，不再反复重规划。");
             }
             // User chose optDirect: cap autoReviewCount and replanDesignReviewCount so subsequent request_design/propose goes straight to human panel
@@ -1987,15 +1878,15 @@ export default function planExtension(pi: ExtensionAPI) {
         structuredClone(get()),
         u,
         ctx,
-        executing,
+        session.executing,
         (p) => update(ctx, structuredClone(p), u.action),
         askQuestion,
         askQuestions,
-        () => { gateBlockedThisTurn = true; },
+        () => { session.gateBlockedThisTurn = true; },
       );
       let goalAuditSuffix = "";
-      if (u.action === "set_goal" && advisoryGrant) {
-        const ledgers = [...advisoryGrant.members.values()]
+      if (u.action === "set_goal" && session.advisoryGrant) {
+        const ledgers = [...session.advisoryGrant.members.values()]
           .map((m) => m.extracted)
           .filter((x): x is ExtractedLedger => Boolean(x));
         if (ledgers.length && u.sources?.length) {
@@ -2009,7 +1900,7 @@ export default function planExtension(pi: ExtensionAPI) {
         }
         closeAdvisory(get().id, false);
       } else if (u.action === "set_goal") {
-        advisoryGrant = undefined;
+        session.advisoryGrant = undefined;
         clearAdvisoryState(get().id);
       }
       const p = get();
@@ -2055,10 +1946,10 @@ export default function planExtension(pi: ExtensionAPI) {
                   ? "adjust"
                   : "cancel",
       );
-      if (current !== p) throw new Error("规划已变化，请重新核对实施计划");
+      if (session.current !== p) throw new Error("规划已变化，请重新核对实施计划");
       if (choice === "在网页中查看并审核") {
         const res = await openWebReviewForStage(ctx, p, "plan");
-        if (current !== p) throw new Error("规划已变化，请重新核对实施计划");
+        if (session.current !== p) throw new Error("规划已变化，请重新核对实施计划");
         if (res.status === "approved" && p.scope) {
           logEvent(ctx, p, "interaction", "plan_review", "approve");
           return executeApproved(ctx, p.scope, p.collaboration, res.note, p.grantSpec);
@@ -2068,7 +1959,7 @@ export default function planExtension(pi: ExtensionAPI) {
           const entry = rejectReview(ctx, p, "plan", res.reason);
           return output(`实施计划第 ${entry.round} 轮审核未通过（已退回实施计划编写中，未授权执行），请根据以下审核意见修订实施计划后重新调用 plan_record propose 提交审核：\n${res.reason}`);
         }
-        gateBlockedThisTurn = true;
+        session.gateBlockedThisTurn = true;
         return output(`${result}，暂缓评审，保持只读，不再追问。`);
       }
       if (choice === "确认计划并执行" && p.scope) return executeApproved(ctx, p.scope, p.collaboration, undefined, p.grantSpec);
@@ -2088,10 +1979,10 @@ export default function planExtension(pi: ExtensionAPI) {
           const entry = rejectReview(ctx, p, "plan", feedback);
           return output(`实施计划第 ${entry.round} 轮审核未通过（已退回实施计划编写中，未授权执行），请根据以下审核意见修订实施计划后重新调用 plan_record propose 提交审核：\n${feedback}`);
         }
-        gateBlockedThisTurn = true;
+        session.gateBlockedThisTurn = true;
         return output("计划待修改，等待用户补充意见，本轮不再追问。");
       }
-      gateBlockedThisTurn = true;
+      session.gateBlockedThisTurn = true;
       return output(`${result}，暂缓评审，保持只读，不再追问。`);
     },
   });
@@ -2122,8 +2013,8 @@ export default function planExtension(pi: ExtensionAPI) {
           sections.push(readFileSync(new URL(`../examples/design/${template}.md`, import.meta.url), "utf8"));
         }
       }
-      if (topics.includes("plan") && current) {
-        const next = structuredClone(current);
+      if (topics.includes("plan") && session.current) {
+        const next = structuredClone(session.current);
         next.planGuideLoaded = true;
         update(ctx, next);
       }
@@ -2132,15 +2023,15 @@ export default function planExtension(pi: ExtensionAPI) {
   });
   async function connectTarget(ctx: ExtensionToolContext) {
     const base = get();
-    if (declinedWiki || !ctx.hasUI) throw new Error("未确认接续，停止，不新建任务");
+    if (session.declinedWiki || !ctx.hasUI) throw new Error("未确认接续，停止，不新建任务");
     requireWiki(pi);
     const p = await pickWiki(ctx, choices, base, resolveWikiGlobalRoot());
     logEvent(ctx, base, "interaction", "wiki_target", p ? "confirm" : "cancel");
     if (!p) {
-      declinedWiki = true;
+      session.declinedWiki = true;
       throw new Error("已取消接续，停止，不新建任务");
     }
-    if (current !== base) throw new Error("当前规划已变化，未接续");
+    if (session.current !== base) throw new Error("当前规划已变化，未接续");
     save(p);
     focus(ctx, p);
     return p;
@@ -2177,8 +2068,8 @@ export default function planExtension(pi: ExtensionAPI) {
         throw new Error("新增独立计划请使用 section + content，不要传 sections");
       }
       const writing = content !== undefined || Boolean(sections?.length);
-      if (writing && kind === "research" && advisoryGrant) {
-        const pending = pendingAdvisoryMembers();
+      if (writing && kind === "research" && session.advisoryGrant) {
+        const pending = session.pendingAdvisoryMembers();
         if (pending.length > 0) {
           throw new Error(
             `调研/会诊团仍有未回报成员（${pending.join("、")}），请等待全员汇合回报后再一次性归并写入 research 文档；如需中止卡住成员请调用 agent_abort`,
@@ -2316,8 +2207,8 @@ export default function planExtension(pi: ExtensionAPI) {
             if (p.designVersion !== undefined) p.planDesignVersion = p.designVersion;
             delete p.planStale;
           }
-          if (!section && !sections?.length && content && value === p.documents.plan) latestPlanContent.set(p.id, content);
-          else latestPlanContent.delete(p.id);
+          if (!section && !sections?.length && content && value === p.documents.plan) session.latestPlanContent.set(p.id, content);
+          else session.latestPlanContent.delete(p.id);
         }
         if (sync) {
           if (pendingDocs(p).length) p.planStale = true;
@@ -2354,11 +2245,11 @@ export default function planExtension(pi: ExtensionAPI) {
       const staleReviewWarning =
         writing &&
         kind === "design" &&
-        deepReviewGrant?.stage === "design" &&
-        deepReviewGrant.baseDesignVersion !== undefined &&
+        session.deepReviewGrant?.stage === "design" &&
+        session.deepReviewGrant.baseDesignVersion !== undefined &&
         p.designVersion !== undefined &&
-        p.designVersion > deepReviewGrant.baseDesignVersion
-          ? `\n\n⚠️ 当前存在基于旧版技术方案（v${deepReviewGrant.baseDesignVersion}）的在途深度评审，本次已更新至 v${p.designVersion}；请用 agent_send 同步增量变更或调用 agent_abort 中止旧评审后按最新版重审，避免旧版裁决覆盖新版设计。`
+        p.designVersion > session.deepReviewGrant.baseDesignVersion
+          ? `\n\n⚠️ 当前存在基于旧版技术方案（v${session.deepReviewGrant.baseDesignVersion}）的在途深度评审，本次已更新至 v${p.designVersion}；请用 agent_send 同步增量变更或调用 agent_abort 中止旧评审后按最新版重审，避免旧版裁决覆盖新版设计。`
           : "";
       const warningSuffix = readabilityWarnings.length
         ? `\n\n可读性提示（非阻塞，建议按条目/表格拆分）：\n- ${readabilityWarnings.join("\n- ")}`
@@ -2366,10 +2257,10 @@ export default function planExtension(pi: ExtensionAPI) {
       const combinedSuffix = `${staleReviewWarning}${warningSuffix}`;
       if (writing && kind === "design" && p.questions.length) {
         return output(
-          `${value}\n注意：当前仍有 ${p.questions.length} 条未决问题（如：${p.questions[0]}），暂未进入“技术方案待确认”状态${scope ? "，本次 scope 未触发确认面板" : ""}；${gateBlockedThisTurn ? "本轮不再追问" : "请先解决未答项再发起确认"}。${combinedSuffix}`,
+          `${value}\n注意：当前仍有 ${p.questions.length} 条未决问题（如：${p.questions[0]}），暂未进入“技术方案待确认”状态${scope ? "，本次 scope 未触发确认面板" : ""}；${session.gateBlockedThisTurn ? "本轮不再追问" : "请先解决未答项再发起确认"}。${combinedSuffix}`,
         );
       }
-      if (writing && kind === "design" && scope && p.status === "design_pending" && !p.questions.length && !gateBlockedThisTurn) {
+      if (writing && kind === "design" && scope && p.status === "design_pending" && !p.questions.length && !session.gateBlockedThisTurn) {
         const res = await promptDesignApproval(ctx, get(), scope);
         if (combinedSuffix && res.content[0]?.type === "text") {
           res.content[0] = { type: "text", text: res.content[0].text + combinedSuffix };
@@ -2378,13 +2269,13 @@ export default function planExtension(pi: ExtensionAPI) {
       }
       let designSavedHint = "";
       if (writing && kind === "design" && p.status === "design_pending") {
-        designSavedHint = gateBlockedThisTurn
+        designSavedHint = session.gateBlockedThisTurn
           ? '\n技术方案已保存，本轮不再追问。下次继续时可从待确认方案恢复。'
           : '\n技术方案已保存（待确认）。请向用户展示方案摘要并调用 plan_record(action: "request_design", scope: "...") 发起确认面板。';
       }
       let researchAuditHint = "";
-      if (writing && kind === "research" && advisoryGrant) {
-        const ledgers = [...advisoryGrant.members.values()]
+      if (writing && kind === "research" && session.advisoryGrant) {
+        const ledgers = [...session.advisoryGrant.members.values()]
           .map((m) => m.extracted)
           .filter((x): x is ExtractedLedger => Boolean(x));
         if (ledgers.length) {
@@ -2405,8 +2296,8 @@ export default function planExtension(pi: ExtensionAPI) {
       requireWiki(pi);
       if (action === "check") return output(await checkWiki(ctx));
       if (action === "pick") {
-        if (!picking && current && referencesTask(current)) return output(summary(await connectTarget(ctx)));
-        if (!picking) throw new Error("请先使用 /plan wiki 接续任务，不能直接切换当前规划");
+        if (!session.picking && session.current && referencesTask(session.current)) return output(summary(await connectTarget(ctx)));
+        if (!session.picking) throw new Error("请先使用 /plan wiki 接续任务，不能直接切换当前规划");
         const p = await pickWiki(ctx, choices, undefined, resolveWikiGlobalRoot());
         if (!p) return output("未选择任务");
         save(p);
@@ -2414,19 +2305,19 @@ export default function planExtension(pi: ExtensionAPI) {
         return output(summary(p));
       }
       const p = get();
-      if (action !== "preview" || !p.taskId || !(closing || p.status === "acceptance_pending" || p.status === "completed"))
+      if (action !== "preview" || !p.taskId || !(session.closing || p.status === "acceptance_pending" || p.status === "completed"))
         throw new Error("请先完成全部里程碑验证，或使用 /plan done 验收");
-      if (gateBlockedThisTurn) return output("本轮已暂缓，不再请求归档选择。");
-      previewed = false;
+      if (session.gateBlockedThisTurn) return output("本轮已暂缓，不再请求归档选择。");
+      session.previewed = false;
       const preview = await previewClose(ctx, p.taskId);
       const result = await resolveClose(ctx, p.taskId, choices, preview);
       if (!result) {
-        gateBlockedThisTurn = true;
+        session.gateBlockedThisTurn = true;
         return output("归档目标未确定，已暂缓。");
       }
-      if (previewOps !== result.ops) previewOps = undefined;
-      previewed = true;
-      const next = !closing ? '' : previewOps !== undefined
+      if (session.previewOps !== result.ops) session.previewOps = undefined;
+      session.previewed = true;
+      const next = !session.closing ? '' : session.previewOps !== undefined
         ? '已批准坐标不变，直接调用 wiki_task_close_apply。'
         : '尚未批准这些坐标，调用 wiki_task_close_apply 时由守卫请求确认，不另行询问。';
       return output(`${result.content}\n${next}\n最终动作坐标：\n${result.ops}`);
@@ -2441,7 +2332,7 @@ export default function planExtension(pi: ExtensionAPI) {
   }
   async function handleCommandWebReview(ctx: ExtensionContext, p: Plan, stage: ReviewStage) {
     const res = await openWebReviewForStage(ctx, p, stage);
-    if (current !== p || !ctx.isIdle()) return;
+    if (session.current !== p || !ctx.isIdle()) return;
     if (stage === "design") {
       if (res.status === "approved") {
         const message = res.note ? `技术方案已通过审核（附注：${res.note}）。` : "技术方案已通过审核。";
@@ -2462,8 +2353,8 @@ export default function planExtension(pi: ExtensionAPI) {
   pi.registerShortcut("f6", {
     description: "按当前阶段一键确认、评审或继续执行",
     async handler(ctx) {
-      const p = current;
-      if (!ctx.hasUI || !ctx.isIdle() || picking || !p) return;
+      const p = session.current;
+      if (!ctx.hasUI || !ctx.isIdle() || session.picking || !p) return;
       if (p.status === "design_pending" && !p.questions.length && p.documents.design) {
         const deepLabel = hasWarp() ? deepReviewOptionLabel() : undefined;
         const choice = await choose(
@@ -2472,20 +2363,20 @@ export default function planExtension(pi: ExtensionAPI) {
           ["在网页中查看并审核", "确认方案并编写实施计划", "独立评审方案", ...(deepLabel ? [deepLabel] : []), "调整方案", "暂不继续"],
           "permission",
         );
-        if (current !== p || !ctx.isIdle()) return;
+        if (session.current !== p || !ctx.isIdle()) return;
         if (choice === "在网页中查看并审核") {
           await handleCommandWebReview(ctx, p, "design");
         } else if (choice === "确认方案并编写实施计划") {
           const message = "技术方案已确认。";
           if (!approveDesign(ctx, p, message)) pi.sendUserMessage(message + planHandoff);
         } else if (choice === "独立评审方案") {
-          reviewRequested = true;
+          session.reviewRequested = true;
           pi.sendUserMessage("请调用 plan_review，展示独立评审结论，不改稿。");
         } else if (deepLabel && choice === deepLabel) {
           pi.sendUserMessage(grantDeepReview(ctx, p, "design"));
         } else if (choice === "调整方案") {
           const feedback = (await ctx.ui.input("请输入对技术方案的调整意见：", undefined, { signal: ctx.signal }))?.trim();
-          if (feedback && current === p && ctx.isIdle()) {
+          if (feedback && session.current === p && ctx.isIdle()) {
             const entry = rejectReview(ctx, p, "design", feedback);
             pi.sendUserMessage(`技术方案第 ${entry.round} 轮审核未通过，请按以下审核意见修订技术方案并重新提交审核：\n${feedback}`);
           }
@@ -2513,17 +2404,17 @@ export default function planExtension(pi: ExtensionAPI) {
         if (p.scope) options.unshift("确认计划并执行");
         if (p.documents.plan) options.unshift("在网页中查看并审核");
         const choice = await choose(ctx, title, options, "permission");
-        if (current !== p || !ctx.isIdle()) return;
+        if (session.current !== p || !ctx.isIdle()) return;
         if (choice === "在网页中查看并审核") await handleCommandWebReview(ctx, p, "plan");
         else if (choice === "确认计划并执行" && p.scope) startExecution(ctx, p.collaboration);
         else if (choice === "独立评审计划") {
-          reviewRequested = true;
+          session.reviewRequested = true;
           pi.sendUserMessage("请调用 plan_review，展示独立评审结论，不改稿。");
         } else if (deepLabel && choice === deepLabel) {
           pi.sendUserMessage(grantDeepReview(ctx, p, "plan"));
         } else if (choice === "提出修改意见") {
           const feedback = (await ctx.ui.input("请输入对实施计划的修改意见：", undefined, { signal: ctx.signal }))?.trim();
-          if (feedback && current === p && ctx.isIdle()) {
+          if (feedback && session.current === p && ctx.isIdle()) {
             if (!p.documents.plan && !p.hasExecuted) {
               withdrawSimpleProposal(ctx, p);
               pi.sendUserMessage(`请根据反馈调整简案后重新提交：${feedback}`);
@@ -2535,12 +2426,12 @@ export default function planExtension(pi: ExtensionAPI) {
         }
         return;
       }
-      if ((p.status === "ready" && canStart(p)) || (p.status === "executing" && !executing && (canStart(p) || canResumeReviewFix(p)))) {
+      if ((p.status === "ready" && canStart(p)) || (p.status === "executing" && !session.executing && (canStart(p) || canResumeReviewFix(p)))) {
         const requirement = formalPlanRequirement(projectTaskReadModel(p), p.grantSpec);
         if (!requirement.allowed) return ctx.ui.notify(requirement.reason, 'warning');
         if (p.scope) {
           const choice = await choose(ctx, executionTitle(p, ctx.cwd, p.scope), ["开始执行", "暂不执行"], "permission");
-          if (choice !== "开始执行" || current !== p || !ctx.isIdle()) return;
+          if (choice !== "开始执行" || session.current !== p || !ctx.isIdle()) return;
         }
         startExecution(ctx, p.collaboration);
         return;
@@ -2574,14 +2465,14 @@ export default function planExtension(pi: ExtensionAPI) {
     doctor: "使用诊断",
   };
   function actionLabel(name: string, title: string) {
-    return name === "approve" && current?.status === "design_pending" ? "确认技术方案并编写实施计划" : title;
+    return name === "approve" && session.current?.status === "design_pending" ? "确认技术方案并编写实施计划" : title;
   }
   async function runPlanCommand(args: string, ctx: ExtensionContext) {
       let action = "menu";
       let outcome = "ok";
       let reason: string | undefined;
       if (!ctx.isIdle()) {
-        logEvent(ctx, current, "command", "busy", "blocked");
+        logEvent(ctx, session.current, "command", "busy", "blocked");
         return ctx.ui.notify("请等待当前运行结束，或先按 Esc 停止", "warning");
       }
       try {
@@ -2590,22 +2481,22 @@ export default function planExtension(pi: ExtensionAPI) {
           const menu = Object.entries(actions).filter(([k]) => {
             if (k === "wiki") return capability(pi) === "ready";
             if (["new", "fix", "resume", "archive", "settings", "doctor"].includes(k)) return true;
-            if (!current) return false;
-            if (!writable(current)) {
+            if (!session.current) return false;
+            if (!writable(session.current)) {
               const allowed = ["show", "pause", "done"];
-              if (current.status === "completed" && !current.archivedTo) allowed.push("reopen");
+              if (session.current.status === "completed" && !session.current.archivedTo) allowed.push("reopen");
               return allowed.includes(k);
             }
             if (k === "reopen") return false;
-            if (k === "scout" || k === "consult" || k === "split") return !executing && writable(current);
-            if (k === "approve") return current.status === "design_pending" || (current.status === "approval_pending" && canStart(current));
-            if (k === "execute") return !executing && (canStart(current) || canResumeReviewFix(current));
+            if (k === "scout" || k === "consult" || k === "split") return !session.executing && writable(session.current);
+            if (k === "approve") return session.current.status === "design_pending" || (session.current.status === "approval_pending" && canStart(session.current));
+            if (k === "execute") return !session.executing && (canStart(session.current) || canResumeReviewFix(session.current));
             if (k === "progress")
-              return !!current.next || !!current.milestones.length || !!current.questions.length;
+              return !!session.current.next || !!session.current.milestones.length || !!session.current.questions.length;
             return true;
           });
           const selected = await choose(ctx,
-            current ? `Plan · ${label(current)} · ${phase(current)}` : "Plan · 选择起点",
+            session.current ? `Plan · ${label(session.current)} · ${phase(session.current)}` : "Plan · 选择起点",
             menu.map(([k, v]) => actionLabel(k, v)),
           );
           if (!selected) { outcome = "cancel"; return; }
@@ -2689,14 +2580,14 @@ export default function planExtension(pi: ExtensionAPI) {
           const choice = ctx.hasUI ? await choose(ctx, "pi-plan · 使用诊断", options) : options[0];
           if (!choice) return;
           if (choice === wikiCheckOption) {
-            if (!current) throw new Error("请先恢复当前目录的规划，再核对 Wiki 关联");
+            if (!session.current) throw new Error("请先恢复当前目录的规划，再核对 Wiki 关联");
             requireWiki(pi);
-            checkingWiki = true;
+            session.checkingWiki = true;
             pi.sendUserMessage("仅调用 plan_wiki check，原样展示本目录规划与 Wiki 清单核对结果，不修改任务、文档或绑定。");
           } else {
             const report =
               choice === "分析当前会话"
-                ? sessionReport(ctx, current, executing)
+                ? sessionReport(ctx, session.current, session.executing)
                 : choice === "任务产出记分卡"
                   ? scorecardReport()
                   : recentReport(choice === "高频错误与拦截");
@@ -2861,9 +2752,10 @@ export default function planExtension(pi: ExtensionAPI) {
         if (cmd === "wiki") {
           requireWiki(pi);
           if (!ctx.hasUI) throw new Error("需要交互界面");
-          executing = closing = previewed = false;
-          previewOps = undefined;
-          picking = true;
+          session.pauseExecution();
+          session.closing = session.previewed = false;
+          session.previewOps = undefined;
+          session.picking = true;
           sync(ctx);
           pi.sendUserMessage("调用 plan_wiki pick，接续已有任务。");
           return;
@@ -2893,7 +2785,7 @@ export default function planExtension(pi: ExtensionAPI) {
           await startPlan(cmd);
           return;
         }
-        if (!current && (cmd === "scout" || cmd === "consult")) {
+        if (!session.current && (cmd === "scout" || cmd === "consult")) {
           const topic = advisoryCmd?.[3]?.trim();
           if (topic) {
             const createdPlan = await createAndFocusPlan(topic);
@@ -2929,7 +2821,7 @@ export default function planExtension(pi: ExtensionAPI) {
             break;
           }
           case "split": {
-            if (executing || !writable(p)) throw new Error("仅在只读规划、修订或待验收阶段可管理子规划拆分");
+            if (session.executing || !writable(p)) throw new Error("仅在只读规划、修订或待验收阶段可管理子规划拆分");
             if (p.parentId) {
               const parentFound = findPlan(p.parentId);
               if (!parentFound) throw new Error(`找不到父规划：${p.parentId.slice(0, 8)}`);
@@ -3040,7 +2932,7 @@ export default function planExtension(pi: ExtensionAPI) {
           }
           case "scout":
           case "consult": {
-            if (executing || !writable(p)) throw new Error("仅在只读规划、修订或待验收阶段可研究");
+            if (session.executing || !writable(p)) throw new Error("仅在只读规划、修订或待验收阶段可研究");
             const mode = cmd === "scout" ? "research" : "advisory";
             const scope = advisoryCmd?.[3]?.trim() || p.goal;
             if (!advisoryCmd?.[2]) {
@@ -3088,27 +2980,27 @@ export default function planExtension(pi: ExtensionAPI) {
                 if (fp) next.executionReviewFingerprint = fp;
                 next.executionReviewRound = (next.executionReviewRound ?? 0) + 1;
               }
-              const keepExecutionForReviewFix = deepStage === "execution" && grant?.cwd === ctx.cwd;
+              const keepExecutionForReviewFix = deepStage === "execution" && session.grant?.cwd === ctx.cwd;
               update(ctx, next, `manual_review_${deepStage}`);
               if (keepExecutionForReviewFix) {
-                executing = true;
+                session.executing = true;
                 display(ctx);
               }
               pi.sendUserMessage(grantDeepReview(ctx, next, deepStage, false, incremental, keepExecutionForReviewFix));
               break;
             }
-            executing = false;
+            session.pauseExecution();
             display(ctx);
-            reviewRequested = method.startsWith("独立");
+            session.reviewRequested = method.startsWith("独立");
             pi.sendUserMessage(
-              reviewRequested
+              session.reviewRequested
                 ? "请调用 plan_review，展示独立评审结论，不改稿。"
                 : "只读评审当前方案，核实目标、事实、可行性、必要性和验收依据，报告有实际影响的问题。",
             );
             break;
           }
           case "progress":
-            collapsed = !collapsed;
+            session.collapsed = !session.collapsed;
             display(ctx);
             break;
           case "approve":
@@ -3135,9 +3027,9 @@ export default function planExtension(pi: ExtensionAPI) {
           case "reopen": {
             if (p.status !== "completed" || p.archivedTo) throw new Error("仅尚未归档的已完成任务可退回待验收");
             if (ctx.hasUI && !(await confirmAction(ctx, "退回待验收状态？", "取消当前结项态，恢复为待验收以便继续补修、复验或重新验收。"))) break;
-            closing = false;
-            previewed = false;
-            previewOps = undefined;
+            session.closing = false;
+            session.previewed = false;
+            session.previewOps = undefined;
             const next = structuredClone(p);
             next.status = "acceptance_pending";
             next.next = "已退回待验收，可继续补修、复验或调用 plan_record accept 重新发起验收";
@@ -3157,19 +3049,19 @@ export default function planExtension(pi: ExtensionAPI) {
               return;
             }
             requireWiki(pi);
-            closing = true;
-            previewed = false;
+            session.closing = true;
+            session.previewed = false;
             pi.sendUserMessage(`调用 plan_wiki preview，预览 ${p.taskId} 的结项动作。`);
             break;
           }
         }
       } catch (err) {
-        checkingWiki = false;
+        session.checkingWiki = false;
         outcome = "error";
         reason = category(String(err));
         ctx.ui.notify(String(err), "error");
       } finally {
-        if (action !== "doctor") logEvent(ctx, current, "command", action, outcome, reason);
+        if (action !== "doctor") logEvent(ctx, session.current, "command", action, outcome, reason);
       }
   }
   pi.registerCommand("plan", {
