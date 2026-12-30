@@ -10,6 +10,10 @@ import { createAdvisory } from '../src/runtime/advisory.ts';
 import { registerWarpEvents } from '../src/runtime/warp-events.ts';
 import { evaluateToolCall } from '../src/runtime/tool-guard.ts';
 
+import { createApproval } from '../src/runtime/approval.ts';
+import { createAcceptance } from '../src/runtime/acceptance.ts';
+import { PlanSessionState } from '../src/runtime/session-state.ts';
+
 const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'advisory' } };
 const unsafe = ['bash', 'powershell', 'wiki_save', 'wiki_update', 'wiki_gc', 'wiki_raw_save', 'agent_close', 'codegraph'];
 
@@ -40,3 +44,28 @@ test('共享成员不信任派工中的本地工具授权', async t => {
   for (const tool of unsafe) assert.equal((await call(tool))?.block, true, tool);
   assert.equal(await call('web_search'), undefined);
 });
+
+for (const entry of ['done', 'accept', 'approveDesign']) {
+  test(`在途会诊阻止 ${entry} 清除账本或修改状态`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'plan-pending-'));
+    process.env.PI_CODING_AGENT_DIR = dir;
+    t.after(() => rmSync(dir, { recursive: true }));
+    const p = create('查证', ctx.cwd, 'local');
+    if (entry === 'accept') {
+      p.status = 'acceptance_pending';
+      p.milestones = [{ name: '联调', evidence: '通过' }];
+    }
+    if (entry === 'approveDesign') {
+      p.status = 'design_pending';
+      p.documents.design = 'design.md';
+    }
+    const session = new PlanSessionState();
+    session.current = p;
+    session.advisoryGrant = { members: new Map([['reader', { status: 'dispatched' }]]) };
+    const runtime = { session, choices: {}, get: () => session.current, update: (_, next) => { session.current = next; }, finish: () => {} };
+    const actions = { ...createApproval(runtime), ...createAcceptance(runtime) };
+    await assert.rejects(async () => actions[entry](ctx, entry === 'accept' ? { action: 'accept' } : p), /reader.*finish_advisory/);
+    assert.equal(session.current, p);
+    assert.deepEqual(session.pendingAdvisoryMembers(), ['reader']);
+  });
+}

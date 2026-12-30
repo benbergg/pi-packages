@@ -87,6 +87,7 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
   }
 
   function done(ctx: ExtensionContext, p: Plan) {
+    session.requireAdvisorySettled();
     const completion = directCompletion(projectTaskReadModel(p), () => childResults(p).lines.length > 0);
     if (!completion.allowed) {
       if (completion.next === 'confirm_design') return runtime.reviewDesign(ctx, p);
@@ -106,6 +107,7 @@ export function createAcceptance(runtime: AcceptanceRuntime) {
 
   async function accept(ctx: ExtensionToolContext, u: Action<"accept">) {
     if (session.gateBlockedThisTurn) throw new Error("本轮已暂缓或仅通过代码验收，不再发起验收。");
+    session.requireAdvisorySettled();
     let p = get();
     const children = childResults(p);
     const facts = acceptanceFacts(session.readModel(p, ctx.cwd), children);
