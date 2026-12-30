@@ -1,4 +1,6 @@
-import { isAbsolute, relative, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { getPackageDir } from "@earendil-works/pi-coding-agent";
 import type { PocRedline, ReviewIssue, ReviewVerdict } from "../../pi-protocol/index.ts";
 import type { Plan } from "./state.ts";
 import { classifyGrant, type CapabilityGrant, type GovernanceTier } from "./capability.ts";
@@ -91,11 +93,12 @@ export function matchGrantPath(relPath: string, pattern: string): boolean {
   return new RegExp(regex).test(normPath);
 }
 
-/**
- * Resolves a tool target path into a normalized workspace-relative path, or returns undefined if outside cwd.
- */
+// Pi 的 write/edit 使用此解析器，但包入口未导出该函数。
+const { resolvePath }: { resolvePath(input: string, cwd: string): string } =
+  createRequire(import.meta.url)(join(getPackageDir(), "dist/utils/paths.js"));
+
 export function resolveRelativeTargetPath(cwd: string, rawPath: string): { rel: string; outsideCwd: boolean } {
-  const abs = isAbsolute(rawPath) ? resolve(rawPath) : resolve(cwd, rawPath);
+  const abs = resolvePath(rawPath, cwd);
   const rel = relative(resolve(cwd), abs).replace(/\\/g, "/");
   const outsideCwd = rel === ".." || rel.startsWith("../") || isAbsolute(rel);
   return { rel: rel || ".", outsideCwd };
