@@ -681,16 +681,37 @@ test('单条和批量 verify 区分证据来源，自述不能记为通过，复
   assert.equal(verified.milestones[3].toolRef,'集成测试');
 });
 
+test('要求正式计划沿用 deep 与 L3，撤回待确认简案，恢复后仍不可无正文执行', async t => {
+  const f = await fixture(t);
+  await f.prompt('/plan 修正按钮文案');
+  f.answers.push('暂不执行');
+  await f.prompt('核对', [['plan_record', simple]]);
+  assert.equal(list()[0].status, 'approval_pending');
+  f.answers.push('要求正式计划');
+  await f.prompt('/plan');
+  assert.doesNotMatch(f.panels.at(-1), /规划深度|轻量修复 Bug/);
+  const p = list()[0];
+  assert.equal(p.depth, 'deep');
+  assert.equal(p.status, 'planning');
+  assert.deepEqual(p.milestones, []);
+  const next = await fixture(t, false, f.tmp);
+  await next.prompt(`/plan resume ${p.id}`);
+  assert.match(next.notes.at(-1), /要求正式计划.*L3/);
+  const results = await next.prompt('执行', [['plan_record', simple], ['plan_record', {action:'request_execution',scope:simple.scope}], write]);
+  assert.deepEqual(results.map(r => r.error), [true, true, true]);
+  assert.match(results[0].text, /正式计划|L3/);
+});
+
 test('局部修复无正文一次授权，空白会话恢复显示有效决定、遗留与只读原因', async t => {
   const first = await fixture(t);
-  await first.prompt('/plan fix 修正按钮文案');
+  await first.prompt('/plan 修正按钮文案');
   first.answers.push('确认并执行');
   const result = await first.prompt('实施', [
     ['plan_record', { action: 'checkpoint', decisions: ['保留按钮布局'] }], ['plan_record', simple], write,
   ]);
   assert.deepEqual(result.map(r => r.error), [false, false, false], JSON.stringify(result));
   const p = list()[0];
-  assert.equal(p.workflow, 'bugfix');
+  assert.equal(p.workflow, undefined);
   assert.deepEqual(p.documents, {});
   assert.equal(first.panels.filter(v => v.includes('确认并执行')).length, 1);
   const next = await fixture(t, false, first.tmp);
@@ -997,13 +1018,11 @@ test("阶段职责：按阶段裁剪指令，同一目标和决定贯穿设计�
   assert.match(planning, /standalone:true/);
   assert.ok(!planning.includes(planReview));
   assert.doesNotMatch(planning, /确认计划并执行/);
-  assert.match(deepPlanning, /多方案对比取舍/);
-  assert.match(deepPlanning, /独立评审方案/);
+  assert.match(deepPlanning, /要求正式计划.*L3/);
   assert.ok(!drafting.includes(planReview));
   assert.ok(!drafting.includes(designReview));
   assert.match(drafting, /审核通过即直接进入执行模式/);
-  assert.match(deepDrafting, /独立评审计划/);
-  assert.doesNotMatch(deepDrafting, /多方案对比取舍/);
+  assert.match(deepDrafting, /要求正式计划.*L3/);
   assert.match(executing, /持续推进全部获准里程碑/);
   assert.match(executing, /request_execution\(replaceScope:true/);
   assert.ok(!executing.includes(designReview) && !executing.includes(planReview));

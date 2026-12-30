@@ -6,6 +6,19 @@ import test from "node:test";
 import { readOnly } from "../src/policy.ts";
 import { resolveWikiDocPath, resolveWikiGlobalRoot } from "../src/config.ts";
 import { allowsResearchTool } from "../src/runtime/tool-guard.ts";
+import { canSimplify, create, projectTaskReadModel } from "../src/state.ts";
+import { formalPlanRequirement } from "../src/actions.ts";
+
+test("旧深度保留简案资格，要求正式计划及高风险授权均不能无正文执行", () => {
+  const p = create("修复导出", process.cwd(), "local");
+  for (const depth of ["auto", "light", "standard", "deep"]) {
+    const legacy = { ...p, depth };
+    const task = projectTaskReadModel(legacy);
+    assert.equal(canSimplify(legacy), depth === "auto" || depth === "light");
+    assert.equal(formalPlanRequirement(task).allowed, depth !== "deep");
+    assert.equal(formalPlanRequirement(task, { externalPolicy: "budgeted" }).allowed, false);
+  }
+});
 
 test("config: readOnly supports project-level .pi-plan/config.json MCP allowlists", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pi-plan-cfg-"));

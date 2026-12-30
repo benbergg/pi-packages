@@ -11,12 +11,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { getKeybindings } from "@earendil-works/pi-tui";
-import { create, isBugfix, list, summary } from "../src/state.ts";
+import { create, save, list, summary } from "../src/state.ts";
 import { resolveGovernancePolicy } from "../src/governance.ts";
 import { lintPlanDocument } from "../src/quality.ts";
 import { instructions } from "../src/policy.ts";
 
-async function setupSession(t, { withWarp = false } = {}) {
+async function setupSession(t) {
   const tmp = mkdtempSync(join(tmpdir(), "plan-bugfix-"));
   const agentDir = join(tmp, "agent");
   const cwd = join(tmp, "project");
@@ -30,7 +30,6 @@ async function setupSession(t, { withWarp = false } = {}) {
   const model = modelRuntime.getModel("openai", "gpt-4o");
   assert.ok(model);
   const paths = [resolve(import.meta.dirname, "../extensions/plan.ts")];
-  if (withWarp) paths.push(resolve(import.meta.dirname, "../../pi-warp/index.ts"));
   const resourceLoader = new DefaultResourceLoader({
     agentDir,
     cwd,
@@ -122,23 +121,6 @@ function mockTurns(session, turns) {
   };
 }
 
-test("bugfix workflow defaults to L1 轻量修复, concise policy, and escalates cleanly on depth/sensitive upgrade", () => {
-  const p = create("修复禅道bug#85435 回评容量误判", "/tmp/demo", "local", { workflow: "bugfix" });
-  assert.equal(isBugfix(p), true);
-  assert.equal(p.depth, "light");
-  const gov = resolveGovernancePolicy(p);
-  assert.equal(gov.tier, "L1");
-  assert.equal(gov.label, "L1 轻量修复");
-  assert.match(summary(p), /Bugfix · 轻量 · L1 轻量修复/);
-
-  const prompt = instructions(p, false);
-  assert.match(prompt, /Bugfix 轻量修复模式（单文档闭环）/);
-
-  // Upgrading depth to 标准 escalates to L2
-  p.depth = "standard";
-  assert.equal(resolveGovernancePolicy(p).tier, "L2");
-});
-
 test("lintPlanDocument(bugfix:true) validates lightweight 3-item checks without requiring milestone table", () => {
   const validBugfix = [
     "# Bug #85435：回评容量查询误选未生效续期记录",
@@ -168,36 +150,21 @@ test("lintPlanDocument(bugfix:true) validates lightweight 3-item checks without 
   assert.ok(issues.some((x) => x.includes("开发分支")));
 });
 
-test("/plan fix runs single-doc bugfix lifecycle: direct plan_document -> 1-step propose & execute", async (t) => {
-  const { session, panels, answers, toolResults } = await setupSession(t, { withWarp: true });
-
-  const bugfixDoc = [
-    "# Bug #85435：回评容量查询误选未生效续期记录",
-    "",
-    "> **仓库与分支**：`bytenew-llm` · 拟建分支 `hotfix_20261228_85435`",
-    "> **执行范围**：仅修改 `bytenew-llm` 本地代码与测试，不修改其他服务或历史数据。",
-    "",
-    "## 1. 故障现象与真实链路",
-    "- Dify → `api/voc_api.py` → `database/t_worksys_company_version_extend.py::query_voc_capacity`。",
-    "",
-    "## 2. 改动清单（改 / 不改）",
-    "| 项目 / 文件 | 改动内容 | 说明 |",
-    "|---|---|---|",
-    "| `database/t_worksys_company_version_extend.py` | 增加 `status=1`、`expires_time > now`，改 `is_consume IN (0,1)` | 本次修改 |",
-    "| `banniu-biz-authorization` | 不修改 | 保持既有契约 |",
-    "",
-    "## 3. 验证方式",
-    "```bash",
-    "pytest -q tests/test_voc_capacity.py",
-    "```",
-    "",
-    "## 4. 风险与回滚",
-    "- 回滚方式：回退 `bytenew-llm` 单服务版本，无表结构变更。",
-  ].join("\n");
-
+test("旧 bugfix 恢复后保持只读，仍校验旧单文档并等待用户明确批准", async (t) => {
+  const { session, cwd, panels, answers, toolResults } = await setupSession(t);
+  const old = { ...create("修正查询", cwd, "local"), workflow: "bugfix", depth: "light" };
+  save(old);
+  await session.prompt(`/plan resume ${old.id}`);
+  const restored = list()[0];
+  assert.equal(resolveGovernancePolicy(restored).tier, "L1");
+  assert.match(summary(restored), /规划中 · L1/);
+  assert.doesNotMatch(instructions(restored, false), /Bugfix|修复单|hotfix|plan depth/);
+  const bugfixDoc = "修改 src/query.ts，执行 npm test。执行范围：不修改其他服务。";
   mockTurns(session, [
     {
       content: [
+        { type: "toolCall", id: "denied", name: "write", arguments: { path: "before.txt", content: "no" } },
+        { type: "toolCall", id: "invalid", name: "plan_document", arguments: { kind: "plan", content: "只写结论" } },
         { type: "toolCall", id: "c2", name: "plan_document", arguments: { kind: "plan", taskName: "回评容量校验修复", content: bugfixDoc } },
         {
           type: "toolCall",
@@ -206,7 +173,7 @@ test("/plan fix runs single-doc bugfix lifecycle: direct plan_document -> 1-step
           arguments: {
             action: "propose",
             milestones: ["修复容量查询并通过本地回归"],
-            scope: "仅在 bytenew-llm 建分支 hotfix_20261228_85435 修改查询并跑单测",
+            scope: "只修改 src/query.ts 并运行本地测试",
           },
         },
       ],
@@ -225,13 +192,14 @@ test("/plan fix runs single-doc bugfix lifecycle: direct plan_document -> 1-step
     { content: [{ type: "text", text: "replanned" }] },
   ]);
 
-  // Approve the single-doc bugfix review panel directly (no design confirm, no auto-review!)
   answers.push("确认计划并执行");
 
-  await session.prompt("/plan fix 诊断禅道bug#85435 故障原因");
+  await session.prompt("提交修复范围");
   await new Promise((r) => setImmediate(r));
   await session.waitForIdle();
 
+  assert.equal(toolResults.find(r => r.id === "denied").isError, true);
+  assert.match(toolResults.find(r => r.id === "invalid").result.content[0].text, /缺少必要信息/);
   const docRes = toolResults.find((r) => r.id === "c2");
   assert.equal(docRes?.isError, false);
 
@@ -239,9 +207,9 @@ test("/plan fix runs single-doc bugfix lifecycle: direct plan_document -> 1-step
   assert.equal(proposeRes?.isError, false);
   assert.match(proposeRes?.result?.content?.[0]?.text ?? "", /已切换到执行模式/);
 
-  // Only 1 review panel shown, titled Bug 修复单评审, and NO auto-review triggered
+  // 旧记录仍须明确批准才进入执行。
   assert.equal(panels.length, 1);
-  assert.match(panels[0], /Bug 修复单评审/);
+  assert.match(panels[0], /实施计划评审/);
 
   const active = list();
   assert.equal(active.length, 1);
@@ -259,19 +227,35 @@ test("/plan fix runs single-doc bugfix lifecycle: direct plan_document -> 1-step
   assert.equal(list()[0].status, "plan_drafting");
 });
 
-test("/plan new detects bug-like goal and offers 1-click switch to 轻量 Bugfix", async (t) => {
-  const { session, panels, answers } = await setupSession(t);
+test("故障词按普通任务启动，不弹模式选择", async (t) => {
+  const { session, panels } = await setupSession(t);
   mockTurns(session, [{ content: [{ type: "text", text: "ok" }] }]);
 
-  answers.push("轻量 Bugfix（单文档修补单，1 次确认直达执行，推荐）");
   await session.prompt("/plan new 诊断禅道bug#85435 故障原因");
   await new Promise((r) => setImmediate(r));
   await session.waitForIdle();
 
-  assert.equal(panels.length, 1);
-  assert.match(panels[0], /检测到缺陷\/故障类目标/);
+  assert.equal(panels.length, 0);
   const active = list();
   assert.equal(active.length, 1);
-  assert.equal(active[0].workflow, "bugfix");
-  assert.equal(active[0].depth, "light");
+  assert.equal(active[0].workflow, undefined);
+  assert.equal(active[0].depth, "auto");
+});
+
+test("已移除命令既不新建也不切换任务", async (t) => {
+  const { session, notes, panels, cwd } = await setupSession(t);
+  for (const command of ["fix", "depth deep"]) {
+    await session.prompt(`/plan ${command}`);
+    assert.match(notes.at(-1), /已移除/);
+    assert.equal(list().length, 0);
+  }
+  const p = create("已有规划", cwd, "local");
+  save(p);
+  await session.prompt(`/plan resume ${p.id}`);
+  for (const command of ["fix 修正按钮", "depth"]) {
+    await session.prompt(`/plan ${command}`);
+    assert.match(notes.at(-1), /已移除/);
+    assert.deepEqual(list(), [p]);
+  }
+  assert.equal(panels.length, 0);
 });

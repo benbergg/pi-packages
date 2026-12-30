@@ -25,7 +25,8 @@ test('中文历史记录与英文内部状态双向转换，不改变存储格�
       const current = load(p.id);
       assert.equal(current.status, status);
       assert.equal(current.depth, depth);
-      assert.ok(summary(current).includes(` · ${storedDepth} · `));
+      assert.equal(summary(current).includes('要求正式计划'), depth === 'deep');
+      assert.ok(!summary(current).includes(` · ${storedDepth} · `));
       save(current);
       assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...legacy, updated: current.updated });
       assert.equal(current.status, status);

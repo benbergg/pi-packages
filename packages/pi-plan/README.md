@@ -29,11 +29,10 @@ pi -e /Users/lg/workspace/pi-packages/packages/pi-plan
 
 | 命令 | 效果 |
 | --- | --- |
-| `/plan fix [bug/目标]` | 启动轻量 Bugfix 单文档修复闭环（L1 轻量修复，跳过独立技术方案，1 次确认直达执行）；`/plan new` 检测到故障/缺陷类目标时也会提供一键切换 |
 | `/plan list`、`/plan resume [ID]` | 选择规划或用 ID 前 8 位恢复。恢复后默认只读，不切换项目工作目录 |
 | `/plan show` | 查看目标、已定事项、疑问、验证结果、子规划进度和文档 |
 | `/plan split [子块目标]` | 将大任务拆分为多个独立子规划（或直接派生单块），自动在新会话启动子规划并继承父规划决策与参考文档；在子规划中可切回父规划 |
-| `/plan depth` | 自动、轻量、标准或深度 |
+| `/plan formal` | 要求正式计划（L3），在编写实施计划前启用。待确认的无正文简案会撤回，不授权执行 |
 | `/plan scout [--project] [主题]` | 核实前沿一手来源和项目适配。仅 `--project` 使用项目 `researchers` |
 | `/plan consult [--project] [范围]` | 按问题动态研判。仅 `--project` 使用项目 `advisors`，可单选 |
 | `/plan review` | 待审核阶段可发起网页人工审核（浏览器阅读并提交通过/不通过），也可独立文档评审或深度源码评审（加载 `pi-warp` 时启用只读成员） |
@@ -76,7 +75,7 @@ pi -e /Users/lg/workspace/pi-packages/packages/pi-plan
 
 计划需要 Warp 成员时，`propose` 或 `request_execution` 传 `collaboration: true`，在 `scope` 说明分工及费用边界。执行面板一并展示协作影响；未在面板授权时，首次使用成员再确认一次。批准后主控在本次执行内可派工、续派和沟通。受管成员只在当前派工内获权，共享目录仅分析沟通，独立工作树可以修改和验证。任务结束不继承权限，成员不可二次派工。已发出的任务独立运行，主控暂停不终止正在执行的成员。
 
-执行中等待凭据或环境就绪，用 `checkpoint.next` 记录缺口，同一会话内条件满足后按原范围继续。原计划不变、仅切换本次执行范围时，用 `request_execution` 传 `replaceScope:true` 和新 `scope`，先撤销原执行与协作授权，再单独确认（不重复触发阶段压缩）；取消后保持只读。执行遇阻需调整步骤或范围但不改技术方案时，用 `replan(target:"plan")`（默认）直接退回实施计划修订并重审；涉及架构或核心取舍变更时用 `replan(target:"design")` 退回技术方案修订。恢复规划后仍默认只读。纯调研不必提交实施里程碑即可验收。
+执行中等待凭据或环境就绪，用 `checkpoint.next` 记录缺口，同一会话内条件满足后按原范围继续。原计划不变、仅切换本次执行范围时，用 `request_execution` 传 `replaceScope:true` 和新 `scope`，先撤销原执行与协作授权，再单独确认；取消后保持只读。执行遇阻需调整步骤或范围但不改技术方案时，用 `replan(target:"plan")`（默认）直接退回实施计划修订并重审；涉及架构或核心取舍变更时用 `replan(target:"design")` 退回技术方案修订。恢复规划后仍默认只读。纯调研不必提交实施里程碑即可验收。
 
 ## 工程文档
 

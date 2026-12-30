@@ -1,6 +1,6 @@
 import type { InputEvent, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { loadExtraReadOnlyMcp } from "./config.ts";
-import { canSimplify, isBugfix, needsDesign, projectTaskReadModel, summary, writable, type Plan } from "./state.ts";
+import { canSimplify, needsDesign, projectTaskReadModel, summary, writable, type Plan } from "./state.ts";
 
 const reads = new Set([
   "agent_list",
@@ -133,31 +133,6 @@ export const planReview = [
   "5. 范围与风险一致：`propose.scope` 可只申请部分里程碑，写入、外发、费用、不可逆影响及协作分工不能超出正文边界。",
 ].join("\n");
 
-function depthGuidance(depth: Plan["depth"], stage: "design" | "plan") {
-  if (stage === "plan") {
-    switch (depth) {
-      case "light":
-        return "当前深度为轻量：聚焦最小必要改动与直接验证，避免过度拆分子任务。";
-      case "standard":
-        return "当前深度为标准：按依赖组织改动步骤与里程碑，覆盖核心验证命令、前置基线与关键回归。";
-      case "deep":
-        return "当前深度为深度：补齐前置基线与 `[待核实]` 核对项、跨组交接、发布顺序与回滚预案，提交评审时建议引导用户在面板选择“独立评审计划”。";
-      default:
-        return "当前深度为自动：依据改动影响和依赖复杂度决定拆解与验证粒度，不机械按文件拆分里程碑。";
-    }
-  }
-  switch (depth) {
-    case "light":
-      return "当前深度为轻量：聚焦最小必要改动，直接说明改动与验证；确需轻量里程碑且无正文才用 lightweight:true 提交。";
-    case "standard":
-      return "当前深度为标准：核实关键入口、调用方和既有约束，技术方案覆盖现状核验、核心改动、关键异常与验收边界。";
-    case "deep":
-      return "当前深度为深度：全面核验上下游契约、并发/重试/存量与发布回滚影响；技术方案必须包含关键分歧的多方案对比取舍、失败模式与回滚边界，提交确认前建议引导用户在确认面板选择“独立评审方案”。";
-    default:
-      return "当前深度为自动：依据影响范围和不确定性决定投入；简单任务直接说明改动和验证，复杂研发（含权限、升级、重构、业务规则变更）按标准或深度推进。";
-  }
-}
-
 export function instructions(p: Plan, executing: boolean, task = projectTaskReadModel(p)) {
   const context = `当前仅聚焦以下规划，历史消息、文档和 Wiki 会话绑定不是执行授权。\n${summary(p, task)}`;
   if (task.delivery.confirmedDesign && task.delivery.awaitingAcceptance)
@@ -226,23 +201,12 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
       ? "当前为 PoC 预研验证：必须采用**最小垂直切片优先（MVP-First）**拆解——首里程碑先用最小样本（1–3 个代表用例）端到端跑通最核心假设（含真实目标模型或核心能力），验证方向成立后再补批量评测、统计报表或周边护栏，严禁按水平层次先堆砌重型基础设施而迟迟不测核心假设。"
       : undefined;
 
-  if (isBugfix(p) && (p.status === "planning" || p.status === "plan_drafting" || p.status === "plan_ready")) {
-    return [
-      ...header,
-      "Bugfix 轻量修复模式（单文档闭环）：先核实触发入口与根因，优先最小修复，无需单独写 design。",
-      "若调研后发现必须跨服务改契约、改表结构（DDL）或大范围重构，用 `plan_record ask` 提示用户是否升级为标准研发流程（通过 `/plan depth` 切为标准或深度，先出独立技术方案）。",
-      askRules,
-      commonPersistence,
-      "单一局部修复可直接 plan_record(action:'propose',lightweight:true,scope:范围与影响,validation:验证方法)，无需正文，批准后执行。需要修复单时用 plan_document(kind:\"plan\") 写清落点、开发分支、验证与回滚，再 propose。",
-    ].join("\n");
-  }
-
   if (canSimplify(p) && !p.charter) {
     return [
       ...header,
       '先查事实，按目标、影响和验证方法选最少动作。仅调研时给结论；独立取证有增量才用 request_advisory 申请成员，finish_advisory 保留目标，用户拍板新目标才用 set_goal。',
       '单一局部结果直接 plan_record(action:"propose",lightweight:true,scope:改动范围与影响,validation:验证方法)；多个明确检查点用 milestones 清单替代 validation。无需正文，确认后才能实施。',
-      p.depth === 'auto' ? '路径明确但需交接步骤：用 plan_document(kind:"plan",standalone:true,taskName,content) 写独立计划，再 propose。' : '轻量模式若需正式计划请调整深度。',
+      p.depth === 'auto' ? '路径明确但需交接步骤：用 plan_document(kind:"plan",standalone:true,taskName,content) 写独立计划，再 propose。' : '如需提高保障，可用 /plan formal 要求正式计划。',
       '关键设计分歧、权限语义或契约变化先问清取舍再写 design 并 request_design；确认后才写 plan。L3 不走无正文简案。新事实改变判断时重新选择。',
       p.parentId ? '按本块独立判断，遵循父规划已确认的共享契约。' : '多个可独立交付的大目标先 split，写清依赖与验收边界。父项核对子项结果后用 accept，集成验证另计。',
       '有明确选项用 plan_record ask，单一决策点每轮只问一个问题；架构级路线分歧在写方案前说明代价和推荐项，请用户拍板。暂缓后本轮不再追问。规划正文只用 plan_document。',
@@ -254,13 +218,13 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
   if (p.status === "planning" || p.status === "design_pending") {
     return [
       ...header,
-      `作为需求与技术方案负责人，先判断用户要的结果和本轮终点。能查的先查，只问影响结果的取舍。已定事项无新冲突不重开。${depthGuidance(p.depth, "design")}`,
+      "先核实事实，只问影响结果的取舍。已定事项无新冲突不重开。",
       ...(pocVerticalSliceRule ? [pocVerticalSliceRule] : []),
       "简单事实自行查证，仅有独立增量才按问题生成单人或互补任务，用 request_advisory 显式传 advisors、按需传 tools；前沿调研用 mode=research。会诊后 finish_advisory 保留目标，换团重新确认；仅用户拍板新目标才 set_goal。",
       askRules,
       commonPersistence,
       "复杂研发（含权限、升级、重构、业务规则变更）默认先调研、澄清，单独保存 design 后等待确认。",
-      "有待决问题先问清；技术方案待确认时，先展示方案摘要和文档位置，可在 plan_document 保存 design 时直接传 scope，或调用 plan_record request_design 发起审核（用户可在面板选择在网页中查看并审核、仅确认本次设计并停止、确认进入实施计划、独立评审、提出修改意见或暂缓）。审核不通过后状态会自动退回规划中并记录审核轮次与原因，必须逐条回应并修订 design 后重新保存再发起确认，未通过前不能进入实施计划。明确要求停止或不弹窗、中间保存、恢复或读取时不弹。自定义文本只作审核意见并退回修订，不确认；答复选项或笼统同意不等于确认技术方案。此阶段不要写实施计划或 propose，也不要在 design 夹带分步实施计划。例外：用户明确要求同时出两份（仍先写 design）或已有确认方案时，写 plan 可传 direct:true 申请现场同意；简单任务无正文且确需轻量里程碑时才用 lightweight:true 提交。",
+      "有待决问题先问清；技术方案待确认时，先展示方案摘要和文档位置，可在 plan_document 保存 design 时直接传 scope，或调用 plan_record request_design 发起审核（用户可在面板选择在网页中查看并审核、仅确认本次设计并停止、确认进入实施计划、独立评审、提出修改意见或暂缓）。审核不通过后状态会自动退回规划中并记录审核轮次与原因，必须逐条回应并修订 design 后重新保存再发起确认，未通过前不能进入实施计划。明确要求停止或不弹窗、中间保存、恢复或读取时不弹。自定义文本只作审核意见并退回修订，不确认；答复选项或笼统同意不等于确认技术方案。此阶段不要写实施计划或 propose，也不要在 design 夹带分步实施计划。例外：用户明确要求同时出两份（仍先写 design）或已有确认方案时，写 plan 可传 direct:true 申请现场同意。",
       "区分已核实事实、已确认决定、拟新增设计和未知；对照真实入口、契约和验收结果核实影响。",
       "独立评审不可用时如实说明。达到目标即停。",
     ].join("\n");
@@ -268,12 +232,12 @@ export function instructions(p: Plan, executing: boolean, task = projectTaskRead
 
   return [
     ...header,
-    `作为实施负责人，按任务目标和已有设计组织可验证的实施计划并明确执行边界。${depthGuidance(p.depth, "plan")}`,
+    "按任务目标和已有设计组织可验证的实施计划并明确执行边界。",
     ...(pocVerticalSliceRule ? [pocVerticalSliceRule] : []),
     askRules,
     commonPersistence,
     "进入实施计划编写中后，已有 design 才用 plan_document 读取，按已确认设计独立保存 plan，并在实施计划待提交时用 propose 提交里程碑，等待用户确认执行。修订原计划用 intent=revise，新增用 intent=add；接续任务已有开发计划时，新增测试、验证等另一份实施计划仍用 kind=plan、section 填新计划标题、content 填完整计划正文，让用户选独立文件或同文件章节；verify 用于验证结果，不代替计划。",
-    "propose 提交全部里程碑，且必须提供 scope 写明批准后允许的完整执行范围、写入和验证边界、费用、外发及不可逆影响（除非用户要求分阶段停止，否则默认覆盖整份计划），不写审批前的只读状态。scope 应写目录/能力与风险红线边界，推荐同时传入结构化 grantSpec（writeGlobs、forbiddenPaths、externalPolicy、maxCostUsd）由框架自动守卫目录与外发红线，不把单次调试动作或单个错误码写死在 scope 里，避免排障时反复自锁。修订时仅将真正受影响的里程碑放入 affected（或新增独立变更验证里程碑），保留无关已通过项的证据，严禁一股脑全选重置；若确需废弃或改名替代旧里程碑，用 dropMilestones 显式移除，避免残留僵尸里程碑。计划使用 Warp 成员时同时传 collaboration:true，在 scope 写明分工与费用边界；获准后范围内派工、续派和沟通不再逐次询问。实施计划审核通过即直接进入执行模式，不再分步“仅确认不执行”；审核不通过后状态会自动退回实施计划编写中并记录审核轮次与原因，必须按意见修订实施计划正文后重新 propose 提审，通过前不能执行。轻量计划或稍后单独申请执行时用 request_execution 展示 scope。暂缓或取消后保持只读。",
+    "propose 提交全部里程碑，且必须提供 scope 写明批准后允许的完整执行范围、写入和验证边界、费用、外发及不可逆影响（除非用户要求分阶段停止，否则默认覆盖整份计划），不写审批前的只读状态。scope 应写目录/能力与风险红线边界，推荐同时传入结构化 grantSpec（writeGlobs、forbiddenPaths、externalPolicy、maxCostUsd）由框架自动守卫目录与外发红线，不把单次调试动作或单个错误码写死在 scope 里，避免排障时反复自锁。修订时仅将真正受影响的里程碑放入 affected（或新增独立变更验证里程碑），保留无关已通过项的证据，严禁一股脑全选重置；若确需废弃或改名替代旧里程碑，用 dropMilestones 显式移除，避免残留僵尸里程碑。计划使用 Warp 成员时同时传 collaboration:true，在 scope 写明分工与费用边界；获准后范围内派工、续派和沟通不再逐次询问。实施计划审核通过即直接进入执行模式，不再分步“仅确认不执行”；审核不通过后状态会自动退回实施计划编写中并记录审核轮次与原因，必须按意见修订实施计划正文后重新 propose 提审，通过前不能执行。稍后单独申请执行时用 request_execution 展示 scope。暂缓或取消后保持只读。",
     "修改技术方案需重新确认，旧里程碑不是新提案。新决定或评审意见影响已有文档时，先读原文按章节重组条目或补充表格行（禁止在原段落末尾硬塞补丁）；改设计须重新确认后再同步实施计划。",
     "计划保留原验收条件，不用实测结果倒改承诺。独立评审不可用时如实说明。达到目标即停。",
   ].join("\n");

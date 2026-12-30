@@ -409,7 +409,9 @@ export async function record(
       return answered.join("\n") + cleanupHint;
     }
     case "propose": {
-      if (u.lightweight && (p.documents.design || p.documents.plan || p.pendingRevision || p.depth === 'standard' || p.depth === 'deep'))
+      if (u.lightweight && (p.depth === 'standard' || p.depth === 'deep'))
+        throw new Error('当前任务要求正式计划，不能用简案跳过审核');
+      if (u.lightweight && (p.documents.design || p.documents.plan || p.pendingRevision))
         throw new Error('已有正文或待修订内容，不能用轻量提交跳过审核');
       if (u.lightweight && !u.milestones) {
         if (!canSimplify(p) || !u.scope?.trim() || reviewOnly(u.scope) || !u.validation?.trim())

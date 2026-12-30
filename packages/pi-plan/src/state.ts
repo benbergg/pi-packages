@@ -39,7 +39,6 @@ export const statusLabels = {
 export const depths = Object.keys(depthLabels) as (keyof typeof depthLabels)[];
 const statuses = Object.keys(statusLabels) as (keyof typeof statusLabels)[];
 export const workflows = ["standard", "bugfix"] as const;
-export type Workflow = (typeof workflows)[number];
 export const text = Type.String({ pattern: "\\S" });
 export const adoptionModes = ["poc", "incremental", "full", "watch"] as const;
 export type AdoptionMode = (typeof adoptionModes)[number];
@@ -198,11 +197,8 @@ export function create(
   goal: string,
   cwd: string,
   storage: Plan["storage"],
-  options?: { workflow?: Workflow; depth?: Plan["depth"] },
 ): Plan {
   const now = Date.now();
-  const workflow = options?.workflow;
-  const depth = options?.depth ?? (workflow === "bugfix" ? "light" : "auto");
   return {
     id: randomUUID(),
     goal,
@@ -210,8 +206,7 @@ export function create(
     storage,
     created: now,
     updated: now,
-    ...(workflow ? { workflow } : {}),
-    depth,
+    depth: "auto",
     status: "planning",
     decisions: [],
     questions: [],
@@ -427,6 +422,10 @@ export function phase(p: Plan) {
   if (p.status !== 'approval_pending') return statusLabels[p.status];
   return p.documents.plan ? '实施计划待确认' : '执行范围待确认';
 }
+export function canRequireFormalPlan(p: Plan) {
+  return p.depth !== "deep" && !p.hasExecuted && !p.documents.plan &&
+    (needsDesign(p) || p.status === "plan_drafting" || p.status === "approval_pending");
+}
 export function canSimplify(p: Plan) {
   return p.status === 'planning' && !p.questions.length && !p.documents.design && !p.documents.plan &&
     !p.pendingRevision && !p.hasExecuted && !p.milestones.length && !p.replanFocus &&
@@ -634,7 +633,7 @@ export function summary(p: Plan, task = projectTaskReadModel(p)) {
     p.charter?.successCriteria?.length && `立项成功指标：${p.charter.successCriteria.join("；")}`,
     p.charter?.killCriteria?.length && `止损线：${p.charter.killCriteria.join("；")}`,
     p.charter?.verdict && `采纳结论：${formatAdoptionVerdict(p.charter.verdict)}${p.charter.verdictNote ? `（${p.charter.verdictNote}）` : ""}`,
-    `${phase(p)} · ${isBugfix(p) ? "Bugfix · " : ""}${depthLabels[p.depth]} · ${classifyGrant(p).label} · ${p.taskId ?? p.storage} · ${p.cwd}`,
+    `${phase(p)} · ${p.depth === "deep" ? "要求正式计划 · " : ""}${classifyGrant(p).label} · ${p.taskId ?? p.storage} · ${p.cwd}`,
     ...commitment.decisions.map((x) => "已定：" + x),
     ...commitment.questions.map((x) => "待决定：" + x),
     execution.scope ? `本次可执行范围：${execution.scope}` : task.writable && (p.scope || delivery.implementing) && '当前只读：本会话无有效执行授权',

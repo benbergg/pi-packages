@@ -51,7 +51,7 @@ import {
   canSimplify,
   create,
   createChild,
-  depths,
+  canRequireFormalPlan,
   depthLabels,
   statusLabels,
   dir,
@@ -72,7 +72,6 @@ import {
   writable,
   type Plan,
   type ReviewStage,
-  type Workflow,
 } from "../src/state.ts";
 import { designConfirmation, designDelivery, formalPlanRequirement } from "../src/actions.ts";
 import { createAcceptance } from "../src/runtime/acceptance.ts";
@@ -1261,7 +1260,7 @@ export default function planExtension(pi: ExtensionAPI) {
       if (u.action !== "propose" || u.lightweight || !ctx.hasUI || !canStart(p)) return output(`${result}${goalAuditSuffix}${budgetWarningSuffix}`);
       const candidate = executionCandidate(p);
       const grantLine = candidate.grantSpec ? `结构化权限边界：${formatCapabilityGrant(candidate.grantSpec)}` : undefined;
-      const title = [`${isBugfix(p) ? "Bug 修复单评审" : "实施计划评审"} · ${label(p)}`, p.documents.plan, `工作目录：${ctx.cwd}`,
+      const title = [`实施计划评审 · ${label(p)}`, p.documents.plan, `工作目录：${ctx.cwd}`,
         `范围与影响：${candidate.scope}`,
         ...(grantLine ? [grantLine] : []),
         ...(candidate.collaboration ? [teamNotice] : []),
@@ -1757,12 +1756,11 @@ export default function planExtension(pi: ExtensionAPI) {
     execute: "确认并执行",
     review: "评审方案",
     progress: "展开或收起进度",
-    depth: "规划深度",
+    formal: "要求正式计划",
     pause: "暂停并退出",
     done: "验收与结项",
     reopen: "退回待验收（继续补修）",
     new: "新建规划",
-    fix: "轻量修复 Bug",
     resume: "恢复或切换",
     wiki: "接续 Wiki 任务",
     cancel: "取消任务",
@@ -1787,13 +1785,14 @@ export default function planExtension(pi: ExtensionAPI) {
         if (!cmd) {
           const menu = Object.entries(actions).filter(([k]) => {
             if (k === "wiki") return capability(pi) === "ready";
-            if (["new", "fix", "resume", "archive", "settings", "doctor"].includes(k)) return true;
+            if (["new", "resume", "archive", "settings", "doctor"].includes(k)) return true;
             if (!session.current) return false;
             if (!writable(session.current)) {
               const allowed = ["show", "pause", "done"];
               if (session.current.status === "completed" && !session.current.archivedTo) allowed.push("reopen");
               return allowed.includes(k);
             }
+            if (k === "formal") return canRequireFormalPlan(session.current);
             if (k === "reopen") return false;
             if (k === "scout" || k === "consult" || k === "split") return !session.executing && writable(session.current);
             if (k === "approve") return projectTaskReadModel(session.current).delivery.confirmedDesign || session.current.status === "design_pending" || (session.current.status === "approval_pending" && canStart(session.current));
@@ -1809,12 +1808,7 @@ export default function planExtension(pi: ExtensionAPI) {
           if (!selected) { outcome = "cancel"; return; }
           cmd = menu.find(([k, v]) => actionLabel(k, v) === selected)![0];
         }
-        const looksLikeBugGoal = (goal: string) =>
-          /\b(?:bug|hotfix)\b|缺陷|故障|报错|异常排查|禅道\s*#?\d+/i.test(goal);
-        const createAndFocusPlan = async (
-          goal: string,
-          options?: { workflow?: Workflow; depth?: Plan["depth"] },
-        ): Promise<Plan | undefined> => {
+        const createAndFocusPlan = async (goal: string): Promise<Plan | undefined> => {
           const cap = capability(pi);
           const useWiki = autoWiki() && cap === "ready";
           if (
@@ -1823,29 +1817,21 @@ export default function planExtension(pi: ExtensionAPI) {
             !(await confirmAction(ctx, "Wiki 需升级或启用", "仅将本次规划保存到本地？"))
           )
             return undefined;
-          const p = create(goal, ctx.cwd, useWiki ? "wiki" : "local", options);
+          const p = create(goal, ctx.cwd, useWiki ? "wiki" : "local");
           save(p);
           focus(ctx, p);
           return p;
         };
-        const startPlan = async (goal: string, options?: { workflow?: Workflow; depth?: Plan["depth"] }) => {
-          let resolvedOptions = options;
-          if (!resolvedOptions?.workflow && ctx.hasUI && looksLikeBugGoal(goal)) {
-            const bugOpt = "轻量 Bugfix（单文档修补单，1 次确认直达执行，推荐）";
-            const stdOpt = "标准规划（技术方案 + 实施计划双文档）";
-            const picked = await choose(ctx, `检测到缺陷/故障类目标，选择规划模式：\n${goal}`, [bugOpt, stdOpt]);
-            if (!picked) return;
-            if (picked === bugOpt) resolvedOptions = { ...resolvedOptions, workflow: "bugfix" };
-          }
-          const p = await createAndFocusPlan(goal, resolvedOptions);
+        const startPlan = async (goal: string) => {
+          const p = await createAndFocusPlan(goal);
           if (p) pi.sendUserMessage(goal);
         };
-        const fixed = /^fix(?:\s+([\s\S]+))?$/.exec(cmd);
-        if (fixed) {
-          action = "fix";
-          const goal = fixed[1]?.trim() || (await askQuestion(ctx, "要诊断或修复哪个 Bug？"))?.text?.trim();
-          if (!goal) return;
-          await startPlan(goal, { workflow: "bugfix" });
+        const removed = /^(fix|depth)(?:\s|$)/i.exec(cmd);
+        if (removed) {
+          action = removed[1];
+          outcome = "error";
+          reason = "命令已移除";
+          ctx.ui.notify(`/plan ${action} 已移除。新建任务请用 /plan new <目标>，要求正式计划请用 /plan formal。`, "warning");
           return;
         }
         const created = /^new(?:\s+([\s\S]+))?$/.exec(cmd);
@@ -1866,7 +1852,7 @@ export default function planExtension(pi: ExtensionAPI) {
         const extra = /^(\S+)\s+([\s\S]+)$/.exec(cmd);
         if (
           extra &&
-          ["show", "pause", "done", "reopen", "cancel", "archive", "settings", "doctor", "list", "depth", "progress", "review", "wiki"].includes(extra[1])
+          ["show", "pause", "done", "reopen", "cancel", "archive", "settings", "doctor", "list", "formal", "progress", "review", "wiki"].includes(extra[1])
         ) {
           action = extra[1];
           outcome = "error";
@@ -2087,17 +2073,13 @@ export default function planExtension(pi: ExtensionAPI) {
         }
         const p = get();
         switch (cmd) {
-          case "depth": {
-            const depth = await choose(ctx, "规划深度", Object.values(depthLabels));
-            const match = depths.find(d => depthLabels[d] === depth);
-            if (match) {
-              const next = structuredClone(p);
-              next.depth = match;
-              if (isBugfix(next) && (match === "standard" || match === "deep") && !next.documents.plan) {
-                next.workflow = "standard";
-              }
-              update(ctx, next);
-            }
+          case "formal": {
+            if (!canRequireFormalPlan(p)) throw new Error("仅可在编写实施计划前要求正式计划，当前任务未变更。");
+            const next: Plan = { ...p, depth: "deep" };
+            if (isBugfix(next)) delete next.workflow;
+            if (p.status === "approval_pending") withdrawSimpleProposal(ctx, next);
+            else update(ctx, next);
+            ctx.ui.notify("已要求正式计划（L3），提交实施计划并获批后才能执行。", "info");
             break;
           }
           case "show": {
