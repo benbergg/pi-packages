@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
+
 import { test } from 'node:test';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { PI_EVENTS, type WarpPolicySnapshot } from '../../pi-protocol/index.ts';
@@ -98,26 +98,27 @@ test('p2: dependsOn queues downstream worker until upstream tasks complete and i
     progress: { state: 'completed' },
   }), '/report');
 
-  await delay(50);
   assert.equal(servers.has('c'), false);
 
   await contact(capturedRoom, 'main', JSON.stringify({
     name: 'b',
     taskId: b.details.taskId,
     status: '已回报',
-    text: 'DB index missing on orders.user_id',
-    progress: { state: 'completed' },
+    text: 'DB index missing on orders.user_id' + ' '.repeat(1200) + '仅旧版',
   }), '/report');
 
-  const deadline = Date.now() + 2000;
-  while (Date.now() < deadline && !(receivedJobs.get('c')?.length)) {
-    await delay(30);
-  }
+  assert.equal(servers.has('c'), false);
+  const accept = (taskId: string, handoff: string) => tools.get('agent_accept')!.execute('accept', { taskId, decision: 'accept', evidence: '已核对 trace:42', handoff }, undefined, undefined, ctx);
+  await accept(a.details.taskId, 'API latency is 120ms');
+  assert.equal(servers.has('c'), false);
+  await accept(b.details.taskId, 'DB index missing on orders.user_id，仅旧版');
+  await assert.rejects(accept(b.details.taskId, '重复'), /验收/);
 
   const cJobs = receivedJobs.get('c') ?? [];
   assert.equal(cJobs.length, 1);
   assert.equal(cJobs[0].taskId, c.details.taskId);
-  assert.match(cJobs[0].task, /上游依赖任务结果摘要/);
+  assert.match(cJobs[0].task, /trace:42/);
+  assert.match(cJobs[0].task, /仅旧版/);
   assert.match(cJobs[0].task, /API latency is 120ms/);
   assert.match(cJobs[0].task, /DB index missing on orders\.user_id/);
   assert.match(cJobs[0].task, /synthesize report/);
@@ -158,7 +159,6 @@ test('p2: dependsOn cancels queued downstream worker when an upstream dependency
     text: 'upstream error',
   }), '/report');
 
-  await delay(80);
   assert.equal(servers.has('b'), false);
   assert.ok(messages.some(m => /任务图取消 b/.test(m.content)));
 });

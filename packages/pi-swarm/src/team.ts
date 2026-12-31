@@ -1,6 +1,7 @@
+import { contextFields, decisionParams, dependencyInput, parseDecision, reviewable, rootParams, verdict, type Dispatch } from './delegation.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, relative, resolve, sep } from 'node:path';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { Text } from '@earendil-works/pi-tui';
@@ -67,7 +68,7 @@ import {
   type MemberMeta,
 } from './persistence.ts';
 import { discoverWarpInstance, getActiveWarpTarget, type WarpSurfaceHandle } from './warp-ipc.ts';
-import { createWorkspaceAsync, removeWorkspace, resetWorkspaceAsync, verifyWorkspace, type Workspace } from './worktrees.ts';
+import { createWorkspaceAsync, resolveCommit, removeWorkspace, resetWorkspaceAsync, verifyWorkspace, type Workspace } from './worktrees.ts';
 import type { TeamControlHooks, TeamControlSnapshot, TeamMemberSnapshot } from './control-types.ts';
 
 export { contact, listen, type MemberStatus, type Outcome, type RecordItem };
@@ -120,6 +121,7 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
   let active: {
     id: string;
     mode?: Workspace['mode'];
+    writeScope?: Job['writeScope'];
     allowedTools?: string[];
     phase: 'waiting' | 'collecting' | 'frozen';
     activity?: Activity;
@@ -133,22 +135,17 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
   let joining: Promise<NonNullable<typeof team>> | undefined;
   let barrierQueuedCount = 0;
 
-  type DeferredJob = {
-    taskId: string;
-    name: string;
-    task: string;
-    dependsOn: string[];
-    base?: string;
-    launchOptions?: Pick<LaunchOptions, 'mode' | 'model' | 'provider' | 'thinking' | 'tabId' | 'strictMode'> & { autoClose?: boolean };
-    ctx: ExtensionContext;
-  };
-  const deferredJobs = new Map<string, DeferredJob>();
+  const deferredJobs = new Map<string, Dispatch>();
+  const stopped = new Map<string, [Dispatch, string]>();
+  let planRoot: { grant: object; scope?: string; revision?: number; id: string } | undefined;
+  let localRoot: { id: string; cwd: string; scope: string; development: boolean } | undefined;
 
   function hasPendingMembers(excludeTaskId?: string): boolean {
-    if (opening.size > 0 || deferredJobs.size > 0) return true;
+    // Queued jobs cannot report before the controller reviews their prerequisites.
+    if (opening.size > 0) return true;
     for (const item of assignments.values()) {
       if (item.taskId === excludeTaskId) continue;
-      if (!item.report && item.delivery !== '投递不确定' && members.has(item.name)) return true;
+      if (!item.report && !item.retired && item.delivery !== '投递不确定' && members.has(item.name)) return true;
     }
     return false;
   }
@@ -275,7 +272,9 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
       if (surface) surfaces.push([memberName, surface]);
     }
     saveRoomSnapshot(team.room, {
-      version: 2,
+      version: 3,
+      queue: [...deferredJobs.values()],
+      stopped: [...stopped.values()],
       cwd: team.cwd,
       updatedAt: Date.now(),
       ...(team.anchorTabId ? { anchorTabId: team.anchorTabId } : {}),
@@ -302,14 +301,23 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
 
   function access(manual = false) {
     const initial = policy();
+    const local = !initial.ready && !managedTeam ? localRoot : undefined;
+    let rootId = local?.id;
+    if (initial.grant && !initial.memberBriefs) {
+      if (planRoot?.grant !== initial.grant || planRoot.revision !== initial.revision) {
+        planRoot = { grant: initial.grant, scope: initial.scope, revision: initial.revision, id: randomUUID() };
+      }
+      rootId = planRoot.id;
+    }
     managedTeam ||= initial.ready;
     const guarded = managedTeam;
     const task = managed ? active : undefined;
     function check() {
+      if (local && (local !== localRoot || policy().ready)) throw new Error('根任务授权已失效');
       if (!guarded || (manual && !initial.grant)) return;
       const now = policy();
       const valid = managed ? task && active === task && task.phase === 'collecting' && task.mode :
-        initial.grant && initial.grant === now.grant && initial.scope?.trim() && initial.scope === now.scope;
+        initial.grant && initial.grant === now.grant && initial.revision === now.revision && initial.scope?.trim() && initial.scope === now.scope;
       if (!now.taskPolicy || !valid) throw new Error('协作授权已失效，未发送正文');
     }
     check();
@@ -322,12 +330,90 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     return {
       guarded,
       check,
-      scope: initial.grant ? initial.scope : undefined,
+      rootId,
+      local,
+      writeScope: initial.writeScope,
+      checkIntegration: initial.checkIntegration,
+      acceptance: initial.acceptance,
+      scope: initial.grant ? [initial.goal, initial.scope].filter(Boolean).join('\n') : local?.scope,
       ...(allowedTools?.length ? { allowedTools } : {}),
       ...(memberBriefs ? { memberBriefs } : {}),
       ...(initial.grant && initial.barrier ? { barrier: true } : {}),
     };
   }
+
+  async function retireRoot(id: string) {
+    for (const job of deferredJobs.values()) {
+      if (job.rootId === id) stopQueued(job, '根任务授权已结束');
+    }
+    const running = new Set<string>();
+    for (const item of assignments.values()) {
+      if (item.rootId !== id || item.decision || item.retired) continue;
+      item.retired = '根任务授权已结束';
+      if (!item.report && members.has(item.name)) running.add(item.name);
+    }
+    persistState();
+    await Promise.all([...running].map(abortMember));
+  }
+
+  pi.on('before_agent_start', async () => {
+    if (team?.name !== 'main') return;
+    const current = policy();
+    if (localRoot && current.ready) {
+      const id = localRoot.id;
+      localRoot = undefined;
+      await retireRoot(id);
+    }
+    if (planRoot && (current.grant !== planRoot.grant || current.revision !== planRoot.revision || current.scope !== planRoot.scope)) {
+      const id = planRoot.id;
+      planRoot = undefined;
+      await retireRoot(id);
+    }
+  });
+
+  pi.registerTool({
+    name: 'agent_root', label: '协作根任务', executionMode: 'sequential',
+    description: '非规划任务首次委派前用 start，必填 goal（用户目标）、acceptance（验收点）、estimate（预计人数和模型），补充 constraints；开发须声明 development。后续派工传返回的 rootId。结束或取消用 end 和 rootId。已有计划走原协作授权。',
+    parameters: rootParams,
+    async execute(_id, request, signal, _update, ctx) {
+      if (managed || (team && team.name !== 'main') || policy().ready) throw new Error('仅非规划主控可管理独立根任务');
+      if (request.action === 'end') {
+        if (!localRoot || localRoot.id !== request.rootId) throw new Error('根任务授权已失效');
+        localRoot = undefined;
+        await retireRoot(request.rootId);
+        return { content: [{ type: 'text', text: '已结束根任务授权' }], details: { rootId: request.rootId } };
+      }
+      if (localRoot) throw new Error('请先结束当前根任务');
+      if (!request.goal || !request.acceptance || !request.estimate) throw new Error('首次授权须提供 goal、acceptance 和 estimate');
+      const scope = [request.goal, request.constraints, `验收：${request.acceptance}`].filter(Boolean).join('\n');
+      const mode = request.development ? '允许独立工作树开发、Shell 和预览后集成' : '仅共享只读';
+      if (!ctx.hasUI || !await ctx.ui.confirm('允许本任务内成员协作？', `${scope}\n${ctx.cwd} · ${mode}\n${request.estimate}；成员会产生额外模型费用。`)) throw new Error('协作未批准，不自动重试');
+      signal?.throwIfAborted();
+      if (policy().ready || localRoot) throw new Error('授权环境已变更');
+      const id = randomUUID();
+      managedTeam = false;
+      localRoot = { id, cwd: realpathSync(ctx.cwd), scope, development: request.development === true };
+      return { content: [{ type: 'text', text: `根任务已授权 rootId=${id}` }], details: { rootId: id } };
+    },
+  });
+
+  pi.on('tool_call', event => {
+    if (!team || team.name === 'main') return;
+    const tool = event.toolName;
+    if (['agent_spawn', 'agent_assign', 'agent_root', 'agent_accept', 'agent_apply'].includes(tool)) return { block: true, reason: '成员不可二次派工、验收或集成' };
+    if (tool === 'bash' && active?.writeScope?.allowBash === false) return { block: true, reason: '当前任务未授权 Shell' };
+    if ((tool === 'write' || tool === 'edit') && active?.mode === 'worktree' && typeof event.input.path === 'string') {
+      const path = relative(team.cwd, resolve(team.cwd, event.input.path));
+      if (path === '..' || path.startsWith(`..${sep}`)) return { block: true, reason: '写入路径不在成员工作树内' };
+    }
+    if (managed) return; // pi-plan enforces the managed assignment policy.
+    if (['read', 'ls', 'grep', 'find'].includes(tool)) return;
+    if (active?.phase === 'collecting' && !event.parentToolCallId) {
+      if (['agent_send', 'agent_report'].includes(tool)) return;
+      if (active.mode === 'worktree' && ['edit', 'write', 'bash'].includes(tool)) return;
+    }
+    return { block: true, reason: '成员仅允许当前派工范围内的工具' };
+  });
 
   pi.events?.on(PI_EVENTS.WARP_CAPABILITIES, (data) => {
     const caps = data as WarpCapabilities;
@@ -357,6 +443,7 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
       const target = data as WarpAssignmentState;
       target.protocolVersion = PROTOCOL_VERSION;
       target.mode = active.mode;
+      if (active.writeScope) target.writeScope = active.writeScope;
       if (active.allowedTools?.length) target.allowedTools = [...active.allowedTools];
     }
   });
@@ -381,6 +468,9 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     const item = assignments.get(report.taskId);
     if (!item || item.name !== report.name) throw new Error('回报与派工不匹配');
     if (item.report) return;
+    const latest = [...assignments.values()].findLast(a => a.name === item.name);
+    const old = latest !== item;
+    if (latest && old && item.rootId) item.retired ??= `已由 ${latest.taskId} 接替`;
     const { usage: reportUsage, reviewVerdict, ...baseReport } = report;
     const durationMs = item.startedAt !== undefined ? Math.max(0, Date.now() - item.startedAt) : undefined;
     const hasLlmUsage = Boolean(
@@ -409,11 +499,10 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
           : storedReport.progress?.state === 'blocked' || storedReport.progress?.state === 'needs_help'
             ? 'blocked'
             : 'idle';
-    const shouldAutoClose = Boolean(memberMeta.get(storedReport.name)?.autoClose);
+    const shouldAutoClose = !old && Boolean(memberMeta.get(storedReport.name)?.autoClose);
     if (!shouldAutoClose) void updateWorkerSurfaceStatus(team.room, storedReport.name, surfaceStatus);
     const cycle = storedReport.progress?.state === 'blocked' && waitCycles(assignments.values()).find(c => c.includes(storedReport.name));
     const warning = cycle ? cycleWarning(cycle) : '';
-    const old = [...assignments.values()].findLast(job => job.name === storedReport.name) !== item;
     if (abortReason) {
       const abortEvt: WarpAbortedEvent = {
         protocolVersion: PROTOCOL_VERSION,
@@ -464,72 +553,28 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     if (shouldAutoClose) {
       void close(storedReport.name, mainUiCtx).catch(() => {});
     }
-    void triggerDeferredJobs(storedReport.taskId);
+    if (!isNormalComplete || item.retired) cancelDependents(storedReport.taskId, item.retired ?? '前置任务未正常完成');
   }
 
-  function buildUpstreamContext(dependsOn: string[]): string {
-    const sections: string[] = [];
-    for (const depId of dependsOn) {
-      const dep = assignments.get(depId);
-      if (!dep?.report) continue;
-      const snippet = dep.report.text.length > 1200 ? `${dep.report.text.slice(0, 1200)}…` : dep.report.text;
-      sections.push(`- 前置任务 ${depId}（成员 ${dep.name}）：${snippet || '已完成'}`);
+  function cancelDependents(id: string, reason: string) {
+    for (const job of deferredJobs.values()) {
+      if (job.dependsOn.includes(id)) stopQueued(job, `${id}：${reason}`);
     }
-    return sections.length ? `## 上游依赖任务结果摘要\n${sections.join('\n')}\n\n` : '';
   }
 
-  function isTaskNormallyCompleted(depId: string): boolean {
-    const dep = assignments.get(depId);
-    if (!dep?.report) return false;
-    return dep.report.status === '已回报' && (!dep.report.progress || dep.report.progress.state === 'completed');
-  }
-
-  function isTaskTerminallyFailed(depId: string): boolean {
-    const dep = assignments.get(depId);
-    if (!dep?.report) return false;
-    return !isTaskNormallyCompleted(depId);
-  }
-
-  async function triggerDeferredJobs(completedTaskId: string): Promise<void> {
-    if (team?.name !== 'main' || deferredJobs.size === 0) return;
-    for (const [id, deferred] of [...deferredJobs.entries()]) {
-      if (!deferred.dependsOn.includes(completedTaskId)) continue;
-      if (deferred.dependsOn.some(isTaskTerminallyFailed)) {
-        deferredJobs.delete(id);
-        notify(
-          `[任务图取消 ${deferred.name} ${deferred.taskId}] 前置依赖任务未正常完成（触发任务：${completedTaskId}），已自动取消排队派工。`,
-          undefined,
-          true,
-        );
-        continue;
-      }
-      if (!deferred.dependsOn.every(isTaskNormallyCompleted)) continue;
-      deferredJobs.delete(id);
-      try {
-        const auth = access();
-        const enrichedTask = `${buildUpstreamContext(deferred.dependsOn)}${deferred.task}`;
-        const alreadyExists = members.has(deferred.name);
-        if (!alreadyExists) {
-          await open(deferred.name, deferred.ctx, auth, undefined, deferred.base, deferred.launchOptions);
-          await assign(deferred.name, enrichedTask, undefined, auth, true, undefined, deferred.ctx, deferred.taskId);
-        } else {
-          await assign(deferred.name, enrichedTask, undefined, auth, false, deferred.base, deferred.ctx, deferred.taskId);
-        }
-      } catch (error) {
-        notify(
-          `[任务图派发失败 ${deferred.name} ${deferred.taskId}] 前置依赖已就绪，但自动派发失败：${error instanceof Error ? error.message : String(error)}`,
-          undefined,
-          true,
-        );
-      }
-    }
+  function stopQueued(job: Dispatch, reason: string) {
+    deferredJobs.delete(job.taskId);
+    stopped.set(job.taskId, [job, reason]);
+    persistState();
+    notify(`[任务图取消 ${job.name} ${job.taskId}] ${reason}`, undefined, true);
+    cancelDependents(job.taskId, '前置派工已停止');
   }
 
   async function runWatchdogSweep() {
     if (watchdogRunning || team?.name !== 'main') return;
     const room = team.room;
     const pending = [...assignments.values()].filter(
-      item => !item.report && item.delivery === 'submitted' && members.has(item.name) && !opening.has(item.name),
+      item => !item.report && !item.retired && item.delivery === 'submitted' && members.has(item.name) && !opening.has(item.name),
     );
     if (!pending.length) {
       if (!hasPendingMembers()) stopWatchdog();
@@ -595,7 +640,7 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
         const allowedTools = Array.isArray(job.allowedTools)
           ? job.allowedTools.filter((t): t is string => typeof t === 'string' && Boolean(t.trim()))
           : undefined;
-        active = { id: job.taskId, mode, ...(allowedTools?.length ? { allowedTools } : {}), phase: 'waiting' };
+        active = { id: job.taskId, mode, writeScope: job.writeScope, ...(allowedTools?.length ? { allowedTools } : {}), phase: 'waiting' };
         const extraTools = mode && allowedTools?.length ? `；额外允许只读工具：${allowedTools.join('、')}` : '';
         const scope = mode ? `主控授权范围：${job.scope}\n${mode === 'worktree' ? '仅在本工作树内开发和验证' : `仅只读分析和沟通，不使用 Shell${extraTools}`}。超出范围、外发或额外费用先报主控。\n` : '';
         try {
@@ -605,7 +650,8 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
           const body = job.authorityBrief?.trim()
             ? `${job.authorityBrief.trim()}\n\n## 主控补充指令\n${job.task}`
             : job.task;
-          notify(prefix + body, { taskId: job.taskId, assignment: {
+          const context = [job.previousTaskId && `续派自 ${job.previousTaskId}`, job.inputs && `输入：${job.inputs}`, job.acceptance && `交付与验收：${job.acceptance}`].filter(Boolean);
+          notify(prefix + [...context, body].join('\n'), { taskId: job.taskId, assignment: {
             name, mode: job.workspace.mode, scopeStart: header.length, rulesStart: limits.length, taskStart: prefix.length,
           } });
         } catch (error) { active = undefined; throw error; }
@@ -771,8 +817,13 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     active = undefined;
     joining = undefined;
     managedTeam = managed;
+    planRoot = undefined;
     barrierQueuedCount = 0;
+    const preserve = deferredJobs.size > 0 || stopped.size > 0 || [...assignments.values()].some(a =>
+      a.rootId && !a.retired && !a.decision && (!a.report || reviewable(a)));
+    localRoot = undefined;
     deferredJobs.clear();
+    stopped.clear();
     assignments.clear();
     members.clear();
     memberMeta.clear();
@@ -780,13 +831,17 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     if (!team) return;
     const { room, name, server } = team;
     team = undefined;
-    if (name === 'main') cleanupRoomSnapshotIfEmpty(room);
+    if (name === 'main' && !preserve) cleanupRoomSnapshotIfEmpty(room);
     await new Promise<void>(resolve => server.close(() => resolve()));
   });
 
   async function send(to: string, message: string, auth = access()) {
     if (!team) throw new Error('请先使用 /warp-team open <成员名>');
     if (to === team.name || !message.trim()) throw new Error('请指定其他成员及非空消息');
+    if (team.name === 'main' && !auth.memberBriefs) {
+      const prior = [...assignments.values()].findLast(a => a.name === to);
+      if (prior && (!auth.rootId || prior.rootId !== auth.rootId)) throw new Error('根任务授权已失效');
+    }
     if (auth.guarded) await handshake(team.room, to, true, members.get(to));
     auth.check();
     return contact(team.room, to, `[团队消息 ${team.name} → ${to}] ${message}`);
@@ -888,6 +943,9 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     refreshTracker();
     if (!hasPendingMembers()) stopWatchdog();
     if (pendingItem) {
+      pendingItem.retired = '成员已关闭';
+      persistState();
+      cancelDependents(pendingItem.taskId, pendingItem.retired);
       const abortEvt: WarpAbortedEvent = {
         protocolVersion: PROTOCOL_VERSION,
         name,
@@ -983,6 +1041,8 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     await joinTeam(chosen.room, 'main', ctx, anchorTabId);
     for (const [memberName, workspace] of chosen.snapshot.members) members.set(memberName, workspace);
     for (const item of chosen.snapshot.assignments) assignments.set(item.taskId, item);
+    for (const entry of chosen.snapshot.stopped ?? []) stopped.set(entry[0].taskId, entry);
+    for (const job of chosen.snapshot.queue ?? []) stopped.set(job.taskId, [job, '重启后未恢复授权，请核实现场再重新派工']);
     if (chosen.snapshot.memberMeta) {
       for (const [memberName, meta] of chosen.snapshot.memberMeta) memberMeta.set(memberName, meta);
     }
@@ -997,23 +1057,14 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     return { text, details: { room: chosen.room, members: [...members.keys()], assignments: assignments.size } };
   }
 
-  async function assign(
-    name: string,
-    task: string,
-    signal?: AbortSignal,
-    auth = access(),
-    justOpened = false,
-    base?: string,
-    ctx?: ExtensionContext,
-    explicitTaskId?: string,
-    barrier?: boolean,
-  ) {
+  async function assign(request: Dispatch, task: string, auth: ReturnType<typeof access>, signal?: AbortSignal) {
+    const { name, base, barrier, requiredBaseSha } = request;
     if (team?.name !== 'main') throw new Error('仅 main 可派工');
     if (!task.trim()) throw new Error('任务不能为空');
     let workspace = members.get(name);
     if (!workspace) throw new Error('成员未绑定');
     const { room } = team;
-    if (!justOpened) {
+    if (!request.launchOptions) {
       const hs = await handshake(room, name, auth.guarded, workspace);
       if (hs.pid) {
         const meta = memberMeta.get(name);
@@ -1022,21 +1073,30 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
       if (base !== undefined) {
         const status = await memberStatus(room, name);
         if (status.state !== 'idle') throw new Error('成员非空闲，无法切换基线');
-        workspace = await resetWorkspaceAsync(ctx?.cwd ?? team.cwd, workspace, base);
+        auth.check();
+        workspace = await resetWorkspaceAsync(team.cwd, workspace, base);
         members.set(name, workspace);
         persistState();
       }
     }
+    if (requiredBaseSha && (workspace.mode !== 'worktree' || await resolveCommit(workspace.directory, 'HEAD') !== requiredBaseSha)) throw new Error('工作树基线不匹配');
     signal?.throwIfAborted();
-    auth.check();
     const now = Date.now();
     const authorityBrief = auth.memberBriefs?.[name];
+    auth.check();
     const job: Job = {
       name,
       task,
-      taskId: explicitTaskId ?? randomUUID(),
+      taskId: request.taskId,
+      requiredBaseSha,
       workspace,
       scope: auth.scope,
+      rootId: auth.rootId,
+      writeScope: auth.writeScope,
+      previousTaskId: request.previousTaskId,
+      inputs: request.inputs,
+      acceptance: request.acceptance ?? auth.acceptance,
+      dependsOn: request.dependsOn,
       ...(auth.allowedTools?.length ? { allowedTools: auth.allowedTools } : {}),
       ...(authorityBrief ? { authorityBrief } : {}),
     };
@@ -1048,12 +1108,17 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
       activity: { at: now, event: '发起派工' },
       ...(useBarrier ? { barrier: true } : {}),
     };
+    const unresolved = [...assignments.values()].findLast(a => a.name === name && !a.report && !a.retired);
     assignments.set(job.taskId, item);
     persistState();
     refreshTracker();
     try {
       await contact(room, name, JSON.stringify(job), '/assign');
       item.delivery = 'submitted';
+      if (unresolved && !unresolved.report) {
+        unresolved.retired = `已由 ${job.taskId} 接替`;
+        cancelDependents(unresolved.taskId, unresolved.retired);
+      }
       void updateWorkerSurfaceStatus(room, name, 'busy');
       const dispatchEvt: WarpDispatchedEvent = {
         protocolVersion: PROTOCOL_VERSION,
@@ -1074,7 +1139,7 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     const status = item.report?.status ?? item.delivery;
     const barrierHint = useBarrier ? '（已启用团队汇合屏障，等待全员回报后一次性唤醒）' : '';
     const text = `${name} ${job.taskId}: ${status}；${describe(workspace)}${barrierHint}`;
-    return { content: [{ type: 'text' as const, text }], details: { name, taskId: job.taskId, status, workspace } };
+    return { content: [{ type: 'text' as const, text }], details: { name, taskId: job.taskId, rootId: auth.rootId, status, workspace } };
   }
 
   type ListDetails = { reports: Report[]; cycles?: string[][]; summary?: ReturnType<typeof overview> };
@@ -1082,8 +1147,12 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     if (!team) return { text: '暂无团队', reports: [] };
     const { room } = team;
     const sockets = readdirSync(room).filter(f => f.endsWith('.sock')).map(f => f.slice(0, -5));
-    const names = new Set([...sockets, ...members.keys()]);
+    const queued = [...deferredJobs.values()].map(j => [j, '等待前置验收'] as const);
+    const pending = [...queued, ...stopped.values()].filter(([j]) => (!filter || j.name === filter) && (!taskId || j.taskId === taskId))
+      .map(([j, why]) => `${j.name} ${j.taskId} · ${why} · ${j.task}`);
+    if (taskId && pending.length) return { text: pending.join('\n'), reports: [] };
     const history = [...assignments.values()];
+    const names = new Set([...sockets, ...members.keys(), ...history.filter(a => a.rootId || taskId || filter).map(a => a.name)]);
     const target = taskId ? assignments.get(taskId)?.name : filter;
     if (taskId && (!target || (filter && target !== filter))) return { text: '未找到任务', reports: [] };
     const states = await Promise.all([...names].filter(name => !target || name === target).map(async name => {
@@ -1096,38 +1165,96 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
       const text = [`${name}: ${state}`, ...(workspace ? [describe(workspace)] : []), ...visible.map(item => {
         const result = item.report ? describeReport(item.report) : `${item.delivery} ${state === 'offline' ? '结果未知' : '尚未收到'}`;
         mergeMemberActivity(item, status);
-        return `${item.taskId} 任务：${item.task}\n${recent(item.activity)}\n回报：${result}`;
+        const decision = verdict(item);
+        return `${item.taskId} 任务：${item.task}\n${recent(item.activity)}\n回报：${result}${decision ? `\n${decision}` : ''}`;
       })].join('\n');
       const view = target ? undefined : memberView(name, state, workspace?.mode, visible, recent);
       return { text, view, reports: visible.flatMap(item => item.report ?? []) };
     }));
     const cycles = taskId ? [] : waitCycles(history).filter(c => !filter || c.includes(filter));
-    const warnings = cycles.map(cycleWarning);
+    const warnings = [...cycles.map(cycleWarning), ...pending];
     const text = [...warnings, ...states.map(s => s.text)].join('\n');
     const summary = !target && states.length ? overview(states.flatMap(s => s.view ?? []), warnings) : undefined;
     return { text: text || '未找到成员', reports: states.flatMap(s => s.reports), cycles, ...(summary && { summary }) };
   }
 
-  function validateDependsOn(dependsOn?: string[]): string[] {
-    if (!dependsOn?.length) return [];
-    const clean = [...new Set(dependsOn.map(id => id.trim()).filter(Boolean))];
-    for (const depId of clean) {
-      if (!assignments.has(depId) && !deferredJobs.has(depId)) {
-        throw new Error(`依赖任务不存在：${depId}`);
-      }
-      if (isTaskTerminallyFailed(depId)) {
-        throw new Error(`依赖任务 ${depId} 已失败或未正常完成，无法编排下游任务`);
-      }
+  function checkRoot(auth: ReturnType<typeof access>, ctx: ExtensionContext, rootId?: string) {
+    if (managed || (team && team.name !== 'main')) throw new Error('仅主控可派工和验收');
+    if (auth.memberBriefs) {
+      if (rootId) throw new Error('专项授权不能用于普通根任务');
+      return;
     }
-    return clean;
+    if (!auth.rootId || (auth.local && !rootId)) throw new Error('缺少根任务授权，请先用 agent_root start');
+    if ((rootId && auth.rootId !== rootId) || (auth.local && auth.local.cwd !== realpathSync(ctx.cwd)) || (team && team.cwd !== realpathSync(ctx.cwd))) throw new Error('根任务授权已失效');
   }
+
+  async function dispatch(job: Dispatch, ctx: ExtensionContext, signal?: AbortSignal) {
+    const auth = access();
+    checkRoot(auth, ctx, job.rootId);
+    const { name, taskId, previousTaskId, base, launchOptions } = job;
+    if (auth.memberBriefs && (!auth.memberBriefs[name] || previousTaskId || job.dependsOn.length || job.inputs || job.acceptance || job.requiredBaseSha)) throw new Error('超出专项授权范围');
+    job.rootId = auth.rootId;
+    if (previousTaskId) {
+      const previous = assignments.get(previousTaskId);
+      if (!previous?.report || previous.retired || previous.rootId !== job.rootId) throw new Error('原尝试未结束或不属于当前根任务');
+      if (reviewable(previous) && !previous.decision) throw new Error('请先验收或否决原尝试');
+    }
+    if (!launchOptions) {
+      const prior = [...assignments.values()].findLast(a => a.name === name);
+      if (prior && prior.rootId !== job.rootId) throw new Error('不能跨根任务复用成员会话');
+    }
+    if (auth.local && !auth.local.development && (base !== undefined || members.get(name)?.mode === 'worktree')) throw new Error('根任务仅授权只读');
+    for (const id of job.dependsOn) {
+      const prior = assignments.get(id);
+      if (prior && prior.rootId === job.rootId && prior.scope !== auth.scope) throw new Error('前置授权范围已失效');
+    }
+    const task = dependencyInput(job, assignments, deferredJobs);
+    if (task === undefined) {
+      deferredJobs.set(taskId, job);
+      persistState();
+      return { content: [{ type: 'text' as const, text: `${name} ${taskId}: queued（等待前置验收）` }], details: { name, taskId, status: 'queued', dependsOn: job.dependsOn } };
+    }
+    deferredJobs.delete(taskId);
+    if (job.requiredBaseSha) {
+      const current = members.get(name);
+      const actual = base !== undefined ? await resolveCommit(ctx.cwd, base) : current?.mode === 'worktree' ? await resolveCommit(current.directory, 'HEAD') : undefined;
+      if (actual !== job.requiredBaseSha) throw new Error('工作树基线不匹配，请补齐输入');
+      auth.check();
+    }
+    if (launchOptions) await open(name, ctx, auth, signal, base, launchOptions);
+    return assign(job, task, auth, signal);
+  }
+
+  pi.registerTool({
+    name: 'agent_accept', label: '主控验收', executionMode: 'sequential',
+    description: '主控核实原始证据后对普通回报作决定。通过填写 evidence，有下游时提供 handoff（结论、来源与限制）；否决填写 reason。仅通过才释放依赖。',
+    parameters: decisionParams,
+    async execute(_id, decision, signal, _update, ctx) {
+      const item = assignments.get(decision.taskId);
+      if (!item?.rootId || !reviewable(item) || item.decision) throw new Error('任务不在待验收状态');
+      const auth = access();
+      checkRoot(auth, ctx, item.rootId);
+      if (item.scope !== auth.scope) throw new Error('验收范围已失效');
+      item.decision = parseDecision(decision);
+      persistState();
+      if (item.decision.decision === 'reject') cancelDependents(item.taskId, item.decision.reason);
+      else for (const job of deferredJobs.values()) {
+        if (!job.dependsOn.includes(item.taskId)) continue;
+        try { await dispatch(job, ctx, signal); }
+        catch (error) { stopQueued(job, error instanceof Error ? error.message : String(error)); }
+      }
+      return { content: [{ type: 'text', text: `${item.taskId} ${verdict(item)}` }], details: decision };
+    },
+  });
 
   const name = Type.String({ pattern: memberPattern });
   pi.registerTool({
-    name: 'agent_spawn', label: 'Warp 新成员派工',
-    description: '用户授权后新建成员启动 Pi（默认开 Warp Tab，若 Warp Local Control 可用则后台静默建 Tab；传 split: true 在指定 tabId 或主控锚定 Tab 内动态分屏不抢焦点，若 Local Control 不可用会自动降级为 headless 后台运行；传 headless: true 直接后台无头运行；传 autoClose: true 则收到回报后自动关闭成员与分屏/Tab 窗口；可传 model / provider / thinking 指定成员模型；可传 dependsOn 指定前置 taskId 列表，依赖全部完成后自动拉起并注入上游摘要），不继承对话，支持并行派工。开发必须传 base（如 HEAD）创建独立工作树；省略仅共享分析沟通。明确范围、分工和验收。自动回报后核实汇总，勿轮询或自动回执。',
+    name: 'agent_spawn', label: 'Swarm 新成员派工',
+    promptGuidelines: ['agent_spawn 仅在能独立交付或复核时使用。非规划先 agent_root start。任务写清分工、约束、证据入口和验收点。收到普通回报后主控核实并用 agent_accept 决定；求助以 previousTaskId 补齐材料续派，勿用聊天修订。专项评审和会诊按原流程。'],
+    description: '用户授权后新建成员启动 Pi（默认开 Warp Tab，若 Warp Local Control 可用则后台静默建 Tab；传 split: true 在指定 tabId 或主控锚定 Tab 内动态分屏不抢焦点，若 Local Control 不可用会自动降级为 headless 后台运行；传 headless: true 直接后台无头运行；传 autoClose: true 则收到回报后自动关闭成员与分屏/Tab 窗口；可传 model / provider / thinking 指定成员模型；可传 dependsOn 指定前置 taskId 列表，依赖均经主控验收后注入核实依据和交接材料），不继承对话，支持并行派工。开发必须传 base（如 HEAD）创建独立工作树；省略仅共享分析沟通。明确范围、分工和验收。自动回报后核实汇总，勿轮询或自动回执。',
     parameters: Type.Object({
       name,
+      ...contextFields,
       task: Type.String(),
       base: Type.Optional(Type.String()),
       dependsOn: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1 })),
@@ -1149,11 +1276,10 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
         Type.Literal('max'),
       ])),
     }),
-    async execute(_id, { name, task, base, dependsOn, headless, split, strictMode, autoClose, barrier, tabId, model, provider, thinking }, signal, _update, ctx) {
+    async execute(_id, { name, task, base, dependsOn, headless, split, strictMode, autoClose, barrier, tabId, model, provider, thinking, ...context }, signal, _update, ctx) {
       if (!task.trim()) throw new Error('任务不能为空');
       if (headless && split) throw new Error('headless 与 split 不能同时为 true');
       signal?.throwIfAborted();
-      const auth = access();
       const mode: LaunchMode | undefined = split ? 'split' : headless === undefined ? undefined : headless ? 'headless' : 'tab';
       const launchOptions = {
         mode,
@@ -1164,45 +1290,24 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
         provider,
         thinking,
       };
-      const deps = validateDependsOn(dependsOn);
-      if (deps.length && !deps.every(isTaskNormallyCompleted)) {
-        const taskId = randomUUID();
-        deferredJobs.set(taskId, { taskId, name, task, dependsOn: deps, base, launchOptions, ctx });
-        return {
-          content: [{ type: 'text' as const, text: `${name} ${taskId}: queued（等待前置依赖 ${deps.join('、')} 完成后自动拉起并派工）` }],
-          details: { name, taskId, status: 'queued', dependsOn: deps },
-        };
-      }
-      const effectiveTask = deps.length ? `${buildUpstreamContext(deps)}${task}` : task;
-      await open(name, ctx, auth, signal, base, launchOptions);
-      return assign(name, effectiveTask, signal, auth, true, undefined, ctx, undefined, barrier);
+      return dispatch({ ...context, taskId: randomUUID(), name, task, base, barrier, launchOptions, dependsOn: [...new Set(dependsOn)] }, ctx, signal);
     },
   });
 
   pi.registerTool({
     name: 'agent_assign', label: '续派任务',
-    description: '主控向已有空闲成员派新任务；默认沿用原目录和分支，传 base（如 HEAD）可将干净的独立工作树安全重置到新基线以复用成员池；可传 dependsOn 指定前置 taskId 列表，依赖全部完成后自动派发并注入上游摘要。共享成员仅分析沟通。',
+    description: '主控向已有空闲成员派新任务；默认沿用原目录和分支，传 base（如 HEAD）可将干净的独立工作树安全重置到新基线以复用成员池；可传 dependsOn 指定前置 taskId 列表，依赖均经主控验收后派发。补取、返工须传 previousTaskId 和更新的 inputs。共享成员仅分析沟通。',
     parameters: Type.Object({
+      ...contextFields,
       name,
       task: Type.String(),
       base: Type.Optional(Type.String()),
       dependsOn: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1 })),
       barrier: Type.Optional(Type.Boolean({ description: '启用团队汇合屏障：等待全部并发成员回报后一次性唤醒主控' })),
     }, { additionalProperties: false }),
-    async execute(_id, { name, task, base, dependsOn, barrier }, signal, _update, ctx) {
-      if (!task.trim()) throw new Error('任务不能为空');
-      const deps = validateDependsOn(dependsOn);
-      if (deps.length && !deps.every(isTaskNormallyCompleted)) {
-        access();
-        const taskId = randomUUID();
-        deferredJobs.set(taskId, { taskId, name, task, dependsOn: deps, base, ctx });
-        return {
-          content: [{ type: 'text' as const, text: `${name} ${taskId}: queued（等待前置依赖 ${deps.join('、')} 完成后自动派工）` }],
-          details: { name, taskId, status: 'queued', dependsOn: deps },
-        };
-      }
-      const effectiveTask = deps.length ? `${buildUpstreamContext(deps)}${task}` : task;
-      return assign(name, effectiveTask, signal, undefined, false, base, ctx, undefined, barrier);
+    async execute(_id, { dependsOn, ...request }, signal, _update, ctx) {
+      if (!request.task.trim()) throw new Error('任务不能为空');
+      return dispatch({ ...request, taskId: randomUUID(), dependsOn: [...new Set(dependsOn)] }, ctx, signal);
     },
   });
 
@@ -1378,7 +1483,14 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
   const paths = Type.Array(Type.String({ minLength: 1 }), { minItems: 1 });
   async function changes(cwd: string, applyOpts?: ApplyOptions) {
     if (team?.name !== 'main') throw new Error('仅团队主控可检查或集成成员成果');
-    return inspectChanges(cwd, members, applyOpts);
+    const workspaces = new Map(members);
+    // autoClose disconnects the worker, not its deliverable.
+    for (const item of [...assignments.values()].reverse()) {
+      if (!workspaces.has(item.name) && item.workspace.mode === 'worktree' && existsSync(item.workspace.directory)) {
+        workspaces.set(item.name, item.workspace);
+      }
+    }
+    return inspectChanges(cwd, workspaces, applyOpts);
   }
 
   pi.registerTool({
@@ -1426,11 +1538,15 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     }),
     async execute(_id, { name, paths, previewId, allowDelete, threeWay, detectRenames }, signal, _update, ctx) {
       const auth = access();
+      const prior = [...assignments.values()].findLast(a => a.name === name);
+      if (!prior?.rootId || (auth.local && !auth.local.development)) throw new Error('缺少开发授权');
+      checkRoot(auth, ctx, prior.rootId);
       const applyOpts: ApplyOptions = { allowDelete, threeWay, detectRenames };
       const view = await changes(ctx.cwd, applyOpts);
       const preview = await previewChanges(view, name, paths, applyOpts);
       signal?.throwIfAborted();
       auth.check();
+      auth.checkIntegration?.(preview.files.flatMap(f => f.fromPath ? [f.fromPath, f.path] : [f.path]));
       await applyChanges(view.root, preview, previewId, applyOpts);
       return { content: [{ type: 'text', text: `已写入主工作区，未暂存：${paths.join('、')}` }], details: { name, paths } };
     },
@@ -1482,7 +1598,7 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
       } else if (action === 'list') {
         const result = await list(names[0]);
         ctx.ui.notify(result.summary ? format(result.summary) : result.text, 'info');
-      } else if (action === 'assign' && names.length >= 2) ctx.ui.notify((await assign(names[0], body, undefined, access(true), false, undefined, ctx)).content[0].text, 'info');
+      } else if (action === 'assign' && names.length >= 2) ctx.ui.notify((await dispatch({ name: names[0], task: body, taskId: randomUUID(), rootId: localRoot?.id, dependsOn: [] }, ctx)).content[0].text, 'info');
       else if (action === 'send' && names.length >= 2) ctx.ui.notify(await send(names[0], body, access(true)), 'info');
       else if (action === 'attach' && names.length) {
         let tabId: string | undefined;

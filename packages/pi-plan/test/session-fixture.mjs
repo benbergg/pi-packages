@@ -35,7 +35,7 @@ export async function fixture(
   const model = modelRuntime.getModel("openai", "gpt-4o");
   assert.ok(model);
   const paths = [resolve(import.meta.dirname, "../extensions/plan.ts")];
-  if (warpOrder) paths[warpOrder](resolve(import.meta.dirname, "../../pi-warp/index.ts"));
+  if (warpOrder) paths[warpOrder](resolve(import.meta.dirname, "../../pi-swarm/index.ts"));
   if (process.env.PI_ASK_TEST_EXTENSION) paths.push(resolve(process.env.PI_ASK_TEST_EXTENSION));
   else if (warpOrder) paths.push(resolve(import.meta.dirname, '../../pi-ask/index.ts'));
   if (withWiki) paths.unshift(resolve(import.meta.dirname, "../../pi-wiki/extensions/wiki/index.ts"));

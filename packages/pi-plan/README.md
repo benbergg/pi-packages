@@ -10,7 +10,7 @@ pi-plan 让 Pi 跨会话接续同一项任务。它分别记录**承诺了什么
 pi -e ./packages/pi-plan
 ```
 
-需要 Wiki 或成员协作时，可追加 `-e ./packages/pi-wiki` 或 `-e ./packages/pi-warp`。已安装的扩展不必重复加载。长期使用可执行 `pi install /绝对路径/packages/pi-plan`。建议只启用一个注册 `/plan` 的扩展。
+需要 Wiki 或成员协作时，可追加 `-e ./packages/pi-wiki` 或 `-e ./packages/pi-swarm`。已安装的扩展不必重复加载。长期使用可执行 `pi install /绝对路径/packages/pi-plan`。建议只启用一个注册 `/plan` 的扩展。
 
 ```text
 /plan new 订单查询变慢，先定位原因，不改代码
@@ -177,4 +177,4 @@ pi-plan 按 Warp 任务号记录派工时的 `dispatchedAtRevision` 和可选 `t
 npm run check && npm test --workspace=pi-plan && npm test
 ```
 
-会话用例使用临时目录、真实 Pi 工具与本地模拟模型输出。跨包验收需同时保留相邻的 `pi-wiki`、`pi-warp`，核对实际执行和跳过数量。
+会话用例使用临时目录、真实 Pi 工具与本地模拟模型输出。跨包验收需同时保留相邻的 `pi-wiki`、`pi-swarm`，核对实际执行和跳过数量。

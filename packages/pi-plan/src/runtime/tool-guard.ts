@@ -58,11 +58,15 @@ function guardManagedMember(
   const name = e.toolName;
   const dispatch = name === "agent_spawn" || name === "agent_assign";
   const chat = name === "agent_send";
-  if (dispatch) return { handled: true, decision: deny("成员不可二次派工") };
+  if (dispatch || name === 'agent_accept' || name === 'agent_root') return { handled: true, decision: deny("成员不可二次派工或验收") };
   if (readOnly(e, ctx.cwd) || (PLAN_TOOLS as readonly string[]).includes(name) || g.writer.allows(e)) {
     return { handled: false };
   }
   const assignment = queryWarpAssignment(g.pi.events);
+  if (assignment.writeScope && (name === 'edit' || name === 'write') && typeof e.input.path === 'string') {
+    const violation = checkWriteCapability(ctx.cwd, e.input.path, assignment.writeScope, name);
+    if (violation) return { handled: true, decision: deny(violation) };
+  }
   if (
     assignment.mode &&
     assignment.allowedTools?.length &&
@@ -337,6 +341,8 @@ export async function evaluateToolCall(
 
   const dispatch = name === "agent_spawn" || name === "agent_assign";
   const chat = name === "agent_send";
+  if (name === 'agent_root') return deny('规划中使用计划协作授权');
+  if (name === 'agent_accept' && (e.parentToolCallId || s.grant?.cwd !== cwd || !s.grant.collaboration)) return deny('验收需要主控当前协作授权');
   if (name === "agent_apply" && (e.parentToolCallId || !ctx.hasUI || s.grant?.cwd !== cwd || !s.grant.collaboration))
     return deny("集成成员成果需要当前目录的协作执行授权和直接调用");
   if (dispatch || chat) {

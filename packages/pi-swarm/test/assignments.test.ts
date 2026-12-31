@@ -28,7 +28,8 @@ function session(t: TestContext, cwd: string, launch?: Parameters<typeof registe
     barrier?: boolean;
     emitted: Array<{ name: string; data: unknown }>;
   } = { busy: false, guarded: false, scope: '测试范围', grant: {}, taskPolicy: true, fail: false, idleChecks: 0, busyAfter: Infinity, aborts: 0, emitted: [] };
-  const ctx = { cwd, isIdle: () => !state.busy && ++state.idleChecks <= state.busyAfter, abort: () => { state.aborts++; }, ui: { setStatus() {}, notify: (s: string) => notes.push(s) } };
+  const confirmations: string[] = [];
+  const ctx = { cwd, hasUI: true, isIdle: () => !state.busy && ++state.idleChecks <= state.busyAfter, abort: () => { state.aborts++; }, ui: { confirm: async (_: string, detail: string) => { confirmations.push(detail); return true; }, setStatus() {}, notify: (s: string) => notes.push(s) } };
   registerTeam({
     events: {
       on: (name: string, f: Function) => events.set(name, f),
@@ -57,12 +58,19 @@ function session(t: TestContext, cwd: string, launch?: Parameters<typeof registe
     sendMessage(m: Message, opts: unknown) { if (state.fail) throw new Error('send failed'); messages.push(m); options.push(opts); },
   } as unknown as ExtensionAPI, launch, attach);
   const emit = (name: string, value?: unknown) => events.get(name)!(value, ctx);
-  const call = (name: string, args: object = {}, signal?: AbortSignal) => tools.get(name)!('id', args, signal, undefined, ctx);
+  const invoke = (name: string, args: object = {}, signal?: AbortSignal) => tools.get(name)!('id', args, signal, undefined, ctx);
+  let root: Promise<string> | undefined;
+  const call = async (name: string, args: object = {}, signal?: AbortSignal) => {
+    if (!state.guarded && name === 'agent_spawn') {
+      root ??= invoke('agent_root', { action: 'start', goal: '测试范围', acceptance: '核实结果', development: true, estimate: '按需' }).then((r: { details: { rootId: string } }) => r.details.rootId);
+    }
+    return invoke(name, root && ['agent_spawn', 'agent_assign'].includes(name) ? { rootId: await root, ...args } : args, signal);
+  };
   const start = () => emit('message_start', { message: { role: 'custom', ...messages.at(-1) } });
   const turn = (text: string, stopReason = 'stop') => emit('turn_end', { message: { role: 'assistant', stopReason, content: [{ type: 'text', text }] }, toolResults: [] });
   const settle = (aborted = false) => emit('agent_settled', { aborted });
   t.after(async () => { await emit('session_shutdown'); });
-  return { state, messages, options, renderers, notes, emit, call, start, turn, settle };
+  return { state, messages, options, renderers, notes, emit, call, invoke, ctx, confirmations, start, turn, settle };
 }
 function pair(t: TestContext, cwd = process.cwd(), timeout = false, ready = true) {
   let room = '';
@@ -86,6 +94,52 @@ function pair(t: TestContext, cwd = process.cwd(), timeout = false, ready = true
 
 const hints = { expanded: false, keyHint: () => '展开', outputPad: 1 };
 const theme = { fg: (_color: string, text: string) => text };
+
+test('成员求助立即穿过汇合屏障，其余成员继续工作', async t => {
+  const p = pair(t);
+  const { call } = p.main;
+  await call('agent_spawn', {name: 'waiting', task: '等待材料', barrier: true});
+  const waiting = p.child;
+  await call('agent_spawn', {name: 'other', task: '独立取证', barrier: true});
+  p.child.start();
+  waiting.start(); waiting.turn('缺原文\n{"warpTask":"needs_help","reason":"缺原文"}'); await waiting.settle();
+  assert.equal(p.main.messages.length, 1);
+  assert.match(p.main.messages[0].content, /缺原文/);
+  assert.deepEqual(p.main.options[0], {triggerTurn: true, deliverAs: 'followUp'});
+  assert.equal(p.child.state.aborts, 0);
+  p.child.turn('独立证据'); await p.child.settle();
+  assert.match(p.main.messages[1].content, /独立证据/);
+});
+
+test('独立根任务：拒绝不启动，同根仅确认一次，结束后不能续派或复用旧会话', async t => {
+  const p = pair(t);
+  const start = { action: 'start', goal: '定位故障', acceptance: '给出行号', estimate: '一位只读成员' };
+  p.main.ctx.ui.confirm = async () => false;
+  await assert.rejects(p.main.invoke('agent_root', start), /未批准/);
+  await assert.rejects(p.main.invoke('agent_spawn', { name: 'api', task: 'T' }), /授权/);
+  assert.equal(p.launches, 0);
+  let count = 0;
+  p.main.ctx.ui.confirm = async () => { count++; return true; };
+  const { rootId } = (await p.main.invoke('agent_root', start)).details;
+  const job = { rootId, name: 'api', task: '检查接口', inputs: 'src/api.ts:42' };
+  await assert.rejects(p.main.invoke('agent_spawn', { ...job, base: 'HEAD' }), /只读/);
+  const first = await p.main.invoke('agent_spawn', job);
+  assert.match(p.child.messages[0].content, /给出行号/);
+  p.child.start();
+  for (const toolName of ['edit','bash','agent_spawn','agent_accept']) assert.ok(p.child.emit('tool_call', { toolName, input: {} }).block);
+  p.child.turn('缺少定义\n{"warpTask":"needs_help","reason":"缺少定义"}'); await p.child.settle();
+  const second = await p.main.invoke('agent_assign', { ...job, previousTaskId: first.details.taskId, inputs: 'defs.ts:18' });
+  assert.notEqual(first.details.taskId, second.details.taskId);
+  assert.ok(p.child.messages[1].content.includes(first.details.taskId));
+  assert.match(p.child.messages[1].content, /defs.ts:18/);
+  assert.equal(count, 1);
+  p.child.start(); p.child.turn('done'); await p.child.settle();
+  await p.main.invoke('agent_root', { action: 'end', rootId });
+  await assert.rejects(p.main.invoke('agent_assign', job), /授权/);
+  const next = await p.main.invoke('agent_root', start);
+  assert.equal(count, 2);
+  await assert.rejects(p.main.invoke('agent_assign', { ...job, rootId: next.details.rootId }), /根任务/);
+});
 
 test('长任务折叠，续派后展开原快照不访问团队', async t => {
   const p = pair(t);
@@ -121,7 +175,7 @@ for (const guarded of [false, true]) test(`派工和查询全文及发送契约 
   main.state.guarded = guarded;
   const { taskId, workspace } = (await p.spawn()).details;
   const location = `共享目录（非隔离，仅分析沟通）${workspace.directory}`;
-  const scope = guarded ? '主控授权范围：测试范围\n仅只读分析和沟通，不使用 Shell。超出范围、外发或额外费用先报主控。\n' : '';
+  const scope = `主控授权范围：测试范围\n${guarded ? '' : '验收：核实结果\n'}仅只读分析和沟通，不使用 Shell。超出范围、外发或额外费用先报主控。\n`;
   const rules = '最终答复先说明结果和验证，末行单独写一行 JSON（不用代码围栏）：已完成用 {"warpTask":"completed"}；否则 warpTask 选 partial（部分完成）、blocked（等待依赖）或 needs_help（需主控协助），必填 reason 说明剩余工作或所需动作，有依赖用 dependsOn 填写准确的单个成员名或外部条件描述。例如 {"warpTask":"blocked","reason":"等待确认接口","dependsOn":"core"}。';
   const expected = `[主控派工 ${taskId}] 你是 api，${location}。${scope}仅处理指定范围，不自动提交、合并或删除工作树。最终答复自动回传，无需重复发送。${rules}\nT1`;
   const opts = { deliverAs: 'followUp', triggerTurn: true };
@@ -147,7 +201,7 @@ for (const guarded of [false, true]) test(`派工和查询全文及发送契约 
   assert.equal(render({ content: '聊天' }, hints, theme), undefined);
   assert.match(render(main.messages[0], hints, theme).text, /未声明进度/);
   assert.equal(render(main.messages[0], { ...hints, expanded: true }, theme).text, main.messages[0].content);
-  const member = `api: idle\n${location}\n${taskId} 任务：T1\n最近进展：刚刚（收到回报）\n回报：已回报 ${text}`;
+  const member = `api: idle\n${location}\n${taskId} 任务：T1\n最近进展：刚刚（收到回报）\n回报：已回报 ${text}\n待主控验收`;
   for (const args of [{}, { name: 'api' }, { taskId }]) {
     const result = await main.call('agent_list', args);
     assert.deepEqual(result.content, [{ type: 'text', text: Object.keys(args).length ? member : `${member}\nmain: idle` }]);
@@ -211,6 +265,7 @@ test('投递响应丢失不重发，迟到回报可归属', async t => {
   assert.match(main.notes.at(-1)!, /此前记录.*未声明进度.*lost.*此前记录.*投递不确定.*again.*最近派工.*投递不确定.*third/s);
   const late = { name: 'api', taskId: older.details.taskId, status: '已回报', text: 'late again' };
   await contact(room, 'main', JSON.stringify(late), '/report');
+  await assert.rejects(main.call('agent_accept', { taskId: late.taskId, decision: 'accept', evidence: '迟到' }), /验收/);
   assert.equal(main.messages.at(-1)!.content, `[派工回报 api ${late.taskId}] 已回报 late again`);
   assert.match(main.renderers.get('warp-team')!(main.messages.at(-1), hints, theme).text, /旧任务回报/);
 });
@@ -379,6 +434,115 @@ test('聊天与任务分段，续派、并发拒绝、异常回报和离线历�
   await p.next(); await child.emit('session_shutdown');
   assert.match(await p.list(), /offline[\s\S]*结果未知/);
   assert.equal(p.launches, 1);
+});
+
+test('交付链：长报告 → 主控核实 → 基线求助与续派 → 真实集成 → 下游只启动一次', async t => {
+  const { root, repo } = fixture(t);
+  const home = process.env.HOME;
+  process.env.HOME = root;
+  t.after(() => { process.env.HOME = home; });
+  const p = pair(t, repo);
+  const { call } = p.main;
+  const finish = async (text: string) => { p.child.start(); p.child.turn(text); await p.child.settle(); };
+  const a = (await p.spawn()).details.taskId;
+  await finish('线索'.repeat(700) + '仅旧版');
+  const approve = (taskId: string, evidence: string, handoff: string) => call('agent_accept', { taskId, decision: 'accept', evidence, handoff });
+  assert.match(await p.list({ taskId: a }), /仅旧版/);
+  await approve(a, 'README:1', '仅旧版');
+  writeFileSync(join(repo, 'local-input'), '42');
+  const job = { name: 'builder', task: '生成结果', dependsOn: [a], base: 'HEAD' };
+  await assert.rejects(call('agent_spawn', { ...job, requiredBaseSha: '0'.repeat(40) }), /基线/);
+  assert.equal(p.launches, 1);
+  const first = (await call('agent_spawn', { ...job, requiredBaseSha: git(repo, 'rev-parse', 'HEAD').trim() })).details;
+  const dir = first.workspace.directory;
+  assert.match(p.child.messages[0].content, /仅旧版/);
+  assert.equal(existsSync(join(dir, 'local-input')), false);
+  await finish('缺输入\n{"warpTask":"needs_help","reason":"需要 local-input"}');
+  const inputs = readFileSync(join(repo, 'local-input'), 'utf8');
+  const b = (await call('agent_assign', { name: 'builder', task: job.task, dependsOn: [a], inputs, previousTaskId: first.taskId })).details.taskId;
+  assert.match(p.child.messages[1].content, /仅旧版/);
+  assert.match(p.child.messages[1].content, /输入：42/);
+  const paths = ['result.json'];
+  writeFileSync(join(dir, paths[0]), '{"result":42}');
+  const c = (await call('agent_spawn', { name: 'verify', task: '核实集成', dependsOn: [b] })).details.taskId;
+  await finish('已生成 result.json');
+  assert.equal(p.launches, 2);
+  const index = git(repo, 'ls-files', '-s');
+  const { previewId } = (await call('agent_changes', { name: 'builder', paths })).details;
+  await call('agent_apply', { name: 'builder', paths, previewId });
+  assert.equal(JSON.parse(readFileSync(join(repo, paths[0]), 'utf8')).result, Number(inputs));
+  assert.equal(git(repo, 'ls-files', '-s'), index);
+  assert.equal(p.launches, 2);
+  await approve(b, '集成结果为 42', '主目录 result.json');
+  assert.equal(p.launches, 3);
+  assert.equal(p.child.messages[0].details?.taskId, c);
+  assert.match(p.child.messages[0].content, /主目录 result.json/);
+  await finish('核实完毕');
+  assert.equal(p.main.confirmations.length, 1);
+});
+
+test('授权替换不能验收旧回报或释放旧队列，缺交接入口不能派工', async t => {
+  const p = pair(t);
+  p.main.state.guarded = true;
+  const { call } = p.main;
+  const a = (await p.spawn()).details.taskId;
+  p.child.start(); p.child.turn('资料'); await p.child.settle();
+  const decision = {taskId: a, decision: 'accept', evidence: '已查'};
+  await call('agent_accept', decision);
+  await assert.rejects(call('agent_spawn', {name: 'other', task: '下游', dependsOn: [a]}), /交接材料/);
+  const b = (await p.next()).details.taskId;
+  const pending = await call('agent_spawn', {name: 'other', task: '下游', dependsOn: [b]});
+  p.main.state.grant = {};
+  await p.main.emit('before_agent_start');
+  assert.match(await p.list({taskId: pending.details.taskId}), /授权已结束/);
+  p.child.start(); p.child.turn('迟到'); await p.child.settle();
+  await assert.rejects(call('agent_accept', {...decision, taskId: b, handoff: '来源'}), /不在待验收/);
+  await assert.rejects(call('agent_spawn', {name: 'other', task: '下游', dependsOn: [a]}), /根任务/);
+  assert.equal(p.launches, 1);
+});
+
+test('已应用补丁验证失败时保留工作区和否决记录，不启动下游', async t => {
+  const { root, repo } = fixture(t);
+  const home = process.env.HOME;
+  process.env.HOME = root;
+  t.after(() => { process.env.HOME = home; });
+  const p = pair(t, repo);
+  const { call } = p.main;
+  const { taskId, workspace } = (await p.spawn('HEAD')).details;
+  const paths = ['value'];
+  writeFileSync(join(repo, 'user'), '保留');
+  writeFileSync(join(workspace.directory, 'value'), 'wrong');
+  await call('agent_spawn', {name: 'next', task: '确认', dependsOn: [taskId]});
+  p.child.start(); p.child.turn('自报通过'); await p.child.settle();
+  const { previewId } = (await call('agent_changes', { name: 'api', paths })).details;
+  await call('agent_apply', {name: 'api', paths, previewId});
+  assert.notEqual(readFileSync(join(repo, 'value'), 'utf8'), 'expected');
+  await call('agent_accept', {taskId, decision: 'reject', reason: 'value 结果错误'});
+  assert.match(await p.list({taskId}), /已否决：value 结果错误/);
+  assert.equal(p.launches, 1);
+  assert.equal(readFileSync(join(repo, 'user'), 'utf8'), '保留');
+  assert.equal(readFileSync(join(workspace.directory, 'value'), 'utf8'), 'wrong');
+});
+
+test('工具片段不能自动交付，否决后显式重建依赖，迟到结果无效', async t => {
+  const p = pair(t);
+  const { call } = p.main;
+  const a = (await p.spawn()).details.taskId;
+  const downstream = (id: string) => call('agent_spawn', { name: 'consumer', task: '综合', dependsOn: [id] });
+  const old = (await downstream(a)).details.taskId;
+  p.child.start(); p.child.turn('<invoke>'); await p.child.settle();
+  assert.equal(p.launches, 1);
+  await call('agent_accept', { taskId: a, decision: 'reject', reason: '无来源' });
+  assert.match(await p.list({ taskId: old }), /无来源/);
+  assert.match(await p.list({ taskId: a }), /<invoke>.*已否决：无来源/s);
+  const a2 = (await call('agent_assign', { name: 'api', previousTaskId: a, task: '补证' })).details.taskId;
+  await downstream(a2);
+  await contact(p.room, 'main', JSON.stringify({ name: 'api', taskId: a, status: '已回报', text: '迟到' }), '/report');
+  assert.equal(p.launches, 1);
+  p.child.start(); p.child.turn('证据'); await p.child.settle();
+  await call('agent_accept', { taskId: a2, decision: 'accept', evidence: '核对原文', handoff: 'src/index.ts:1' });
+  assert.equal(p.launches, 2);
+  assert.match(await p.list({ taskId: old }), /无来源/);
 });
 
 test('主控预览和集成：只写选定的新增与修改，保护索引、删除、冲突及过期预览', async t => {
@@ -664,6 +828,46 @@ test('agent_abort 中止运行中成员并处理空闲/离线，活动推送在�
   await new Promise(resolve => setTimeout(resolve, 30));
   await p.child.emit('session_shutdown');
   assert.match(await p.list(), /工具返回 edit_file/);
+});
+
+test('最后一个成员自动关闭后恢复待核及排队事实，不恢复授权或自动重派', async t => {
+  const { repo } = fixture(t);
+  const p = pair(t, repo);
+  const a = (await p.main.call('agent_spawn', { name: 'api', task: '读取', autoClose: true })).details.taskId;
+  const b = (await p.main.call('agent_spawn', { name: 'next', task: '待交接', dependsOn: [a] })).details.taskId;
+  p.child.start(); p.child.turn('待核材料'); await p.child.settle();
+  const file = join(p.room, 'state.json');
+  const snapshot = () => JSON.parse(readFileSync(file, 'utf8'));
+  for (let i = 0; i < 100 && snapshot().members.length; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(snapshot().members.length, 0);
+  assert.equal(snapshot().queue[0].taskId, b);
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /"(ctx|grant)":/);
+  await p.main.emit('session_shutdown');
+  let launches = 0;
+  const restored = session(t, repo, async () => { launches++; });
+  await restored.call('agent_recover', { room: p.room });
+  assert.match((await restored.call('agent_list', {taskId: a})).content[0].text, /待核材料/);
+  assert.match((await restored.call('agent_list', {taskId: b})).content[0].text, /重启后未恢复授权/);
+  await assert.rejects(restored.call('agent_accept', {taskId: a, decision: 'accept', evidence: '新会话'}), /授权/);
+  assert.equal(launches, 0);
+});
+
+for (const version of [1, 2]) test(`恢复 v${version} 仅保留旧回报，不推定通过`, async t => {
+  const { repo } = fixture(t);
+  const p = pair(t, repo);
+  const id = (await p.spawn()).details.taskId;
+  p.child.start(); p.child.turn('历史结果'); await p.child.settle();
+  await p.main.emit('session_shutdown');
+  const file = join(p.room, 'state.json');
+  const snap = JSON.parse(readFileSync(file, 'utf8'));
+  delete snap.assignments[0].rootId;
+  writeFileSync(file, JSON.stringify({ version, cwd: repo, updatedAt: Date.now(), members: snap.members, assignments: snap.assignments }));
+  const restored = session(t, repo);
+  await restored.call('agent_recover', {room: p.room});
+  const result = await restored.call('agent_list', {taskId: id});
+  assert.match(result.content[0].text, /历史结果/);
+  assert.doesNotMatch(result.content[0].text, /验收通过/);
+  await assert.rejects(restored.call('agent_accept', {taskId: id, decision: 'accept', evidence: '旧回报'}), /验收/);
 });
 
 test('主控重启后通过 agent_recover 恢复团队、工作树绑定与在途任务回报', async t => {

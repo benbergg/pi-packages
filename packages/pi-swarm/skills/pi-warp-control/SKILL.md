@@ -10,7 +10,7 @@ description: Control, monitor, schedule, and evaluate interactive Warp Pi sessio
 ## CLI 入口
 
 ```sh
-CTL="node /Users/lg/workspace/pi-packages/packages/pi-warp/bin/pi-warp-ctl.ts"
+CTL="node /Users/lg/workspace/pi-packages/packages/pi-swarm/bin/pi-warp-ctl.ts"
 ```
 
 > 所有命令均支持 `--json` 输出结构化 JSON，便于脚本或 Agent 精确解析。
@@ -21,9 +21,9 @@ CTL="node /Users/lg/workspace/pi-packages/packages/pi-warp/bin/pi-warp-ctl.ts"
 ### 1. 在 Warp 中启动可视化主控 Pi 会话
 
 ```sh
-# 在 Warp 新建 Tab（默认），加载本地开发中的 pi-warp 与 pi-plan 扩展
+# 在 Warp 新建 Tab（默认），加载本地开发中的 pi-swarm 与 pi-plan 扩展
 $CTL start --name consult-exp1 --cwd /path/to/target-repo --mode tab \
-  -e /Users/lg/workspace/pi-packages/packages/pi-warp \
+  -e /Users/lg/workspace/pi-packages/packages/pi-swarm \
   -e /Users/lg/workspace/pi-packages/packages/pi-plan \
   -e /Users/lg/workspace/pi-packages/packages/pi-ask
 

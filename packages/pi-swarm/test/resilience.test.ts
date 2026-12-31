@@ -160,9 +160,9 @@ test('resilience: watchdog detects crashed member, unblocks barrier, and emits a
   assert.equal(messages.length, 1);
   assert.equal(messages[0].triggerTurn, false);
 
-  // Verify v2 snapshot persisted memberMeta and barrierQueuedCount
+  // Snapshot preserves memberMeta and barrierQueuedCount
   const snap = JSON.parse(readFileSync(join(capturedRoom, 'state.json'), 'utf8'));
-  assert.equal(snap.version, 2);
+  assert.equal(snap.version, 3);
   assert.equal(snap.barrierQueuedCount, 1);
   assert.ok(Array.isArray(snap.memberMeta) && snap.memberMeta.length === 2);
 

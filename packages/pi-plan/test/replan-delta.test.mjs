@@ -31,7 +31,7 @@ async function setupSession(t, { withWarp = true } = {}) {
   const model = modelRuntime.getModel("openai", "gpt-4o");
   assert.ok(model);
   const paths = [resolve(import.meta.dirname, "../extensions/plan.ts")];
-  if (withWarp) paths.push(resolve(import.meta.dirname, "../../pi-warp/index.ts"));
+  if (withWarp) paths.push(resolve(import.meta.dirname, "../../pi-swarm/index.ts"));
   const eventBus = createEventBus();
   const resourceLoader = new DefaultResourceLoader({
     agentDir,

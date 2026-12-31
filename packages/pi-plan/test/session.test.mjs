@@ -78,7 +78,8 @@ for (const planned of [true, false]) test(`主控协作一次授权，随计划�
   }
   assert.match(panels.at(-1), /成员协作.*模型费用/);
   const count = panels.length;
-  for (const name of ['agent_spawn', 'agent_assign', 'agent_send', 'agent_apply']) {
+  assert.ok((await call('agent_root')).block);
+  for (const name of ['agent_spawn', 'agent_assign', 'agent_send', 'agent_apply', 'agent_accept']) {
     assert.equal(await call(name), undefined);
     assert.equal(panels.length, count);
     assert.ok((await call(name, 'nested')).block);
@@ -98,6 +99,21 @@ for (const planned of [true, false]) test(`主控协作一次授权，随计划�
   assert.ok((await call('agent_spawn')).block);
 });
 
+test('未开启规划时普通协作由 pi-swarm 确认，拒绝不启动且不生成授权', async t => {
+  const { s, prompt } = await fixture(t, false, undefined, undefined, 'push');
+  const confirmations = [];
+  s.extensionRunner.setUIContext({ confirm: async (title, detail) => { confirmations.push([title, detail]); return false; } }, 'rpc');
+  const [result] = await prompt('只读调研', [['agent_root', {action:'start',goal:'查接口',acceptance:'原文位置',estimate:'一位只读成员'}]]);
+  assert.equal(result.error, true);
+  assert.match(result.text, /协作未批准/);
+  assert.equal(confirmations.length, 1);
+  assert.match(confirmations[0][1], /原文位置.*仅共享只读.*一位只读成员/s);
+  const [spawn] = await prompt('没有授权', [['agent_spawn', {name:'api',task:'查接口'}]]);
+  assert.equal(spawn.error, true);
+  assert.match(spawn.text, /缺少根任务授权/);
+  assert.equal(confirmations.length, 1);
+});
+
 for (const order of ['push', 'unshift']) test(`派工范围仅在当前任务生效，扩展顺序 ${order}`, async t => {
   const room = mkdtempSync('/tmp/pi-team-');
   process.env.PI_WARP_MEMBER = `${room}/api`;
@@ -106,8 +122,11 @@ for (const order of ['push', 'unshift']) test(`派工范围仅在当前任务生
   try { f = await fixture(t, false, undefined, undefined, order); }
   finally { delete process.env.PI_WARP_MEMBER; delete process.env.PI_WARP_MANAGED; }
   t.after(() => f.s.extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' }));
-  const { contact } = await import('../../pi-warp/src/team.ts');
+  const { contact } = await import('../../pi-swarm/src/team.ts');
   const info = JSON.parse(await contact(room, 'api', undefined, '/info'));
+  for (const name of ['agent_spawn', 'agent_assign']) {
+    assert.equal(f.s.getAllTools().filter(tool => tool.name === name).length, 1);
+  }
   assert.equal(info.guarded, true);
   assert.equal(info.taskPolicy, true);
   const { prompt, cwd, panels, answers, s } = f;
@@ -115,8 +134,8 @@ for (const order of ['push', 'unshift']) test(`派工范围仅在当前任务生
   assert.equal(existsSync(join(cwd, 'output.txt')), false);
   const cmd = ['bash', { command: 'pwd' }];
   execFileSync('git', ['init', '-q', '-b', 'test'], {cwd});
-  const assigned = (mode, scope, calls) => {
-    const job = {name:'api', taskId:`${mode}-${scope}`, task:'验证', scope,
+  const assigned = (mode, scope, calls, writeScope) => {
+    const job = {name:'api', taskId:`${mode}-${scope}`, task:'验证', scope, writeScope,
       workspace:{directory:realpathSync(cwd), mode, branch:'test'}};
     return prompt(() => contact(room, 'api', JSON.stringify(job), '/assign'), calls);
   };
@@ -138,6 +157,9 @@ for (const order of ['push', 'unshift']) test(`派工范围仅在当前任务生
   assert.match(cancelled[1].text, /不再追问/);
   assert.equal(panels.length, 2);
   answers.push({text:'2025'});
+  const limited = await assigned('worktree','只允许指定文件',[write,cmd], {writeGlobs:['src/**'],allowBash:false});
+  assert.deepEqual(limited.map(x => x.error), [true,true]);
+  assert.equal(existsSync(join(cwd, 'output.txt')), false);
   const dev = await assigned('worktree','测试文件和本地验证',[
     ['ask_user_question', {kind:'question', questions}],permission,write,cmd,cmd,dispatch]);
   assert.deepEqual(dev.map(x => x.error), [false,true,false,false,false,true]);

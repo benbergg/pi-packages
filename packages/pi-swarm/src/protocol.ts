@@ -1,8 +1,9 @@
 import { once } from 'node:events';
+import type { Decision, TaskContext } from './delegation.ts';
 import { rmdirSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
-import type { ReviewVerdict, TaskOutcomeStatus, TaskProgress, WorkerUsageMetrics } from '../../pi-protocol/index.ts';
+import type { ReviewVerdict, TaskOutcomeStatus, TaskProgress, WorkerUsageMetrics, WorkerWriteScope } from '../../pi-protocol/index.ts';
 import { progressLabels } from './team-view.ts';
 import type { Workspace } from './worktrees.ts';
 
@@ -13,7 +14,9 @@ export function address(room: string, name: string): string {
   return join(room, `${name}.sock`);
 }
 
-export type Job = {
+export type Job = TaskContext & {
+  dependsOn?: string[];
+  writeScope?: WorkerWriteScope;
   taskId: string;
   name: string;
   task: string;
@@ -34,6 +37,8 @@ export type Outcome = {
 export type Report = Outcome & Pick<Job, 'name' | 'taskId'>;
 export type Activity = { at: number; event: string };
 export type RecordItem = Job & {
+  decision?: Decision;
+  retired?: string;
   delivery: '待确认' | 'submitted' | '投递不确定';
   report?: Report;
   activity: Activity;
@@ -174,7 +179,7 @@ export async function listen(room: string, name: string, idle: () => boolean, re
     try {
       if (req.method === 'GET') {
         if (req.url === '/status' && protocol?.current) return res.end(JSON.stringify({ state: idle() ? 'idle' : 'busy', ...protocol.current() }));
-        if (req.url === '/info' && protocol) return res.end(JSON.stringify({ version: 1, name, ...protocol.info() }));
+        if (req.url === '/info' && protocol) return res.end(JSON.stringify({ version: 2, name, ...protocol.info() }));
         return res.end(idle() ? 'idle' : 'busy');
       }
       let text = '';
@@ -225,7 +230,7 @@ export async function handshake(room: string, name: string, guarded: boolean, wo
   const raw = await contact(room, name, undefined, '/info');
   if (raw === 'idle' || raw === 'busy') throw new Error('团队协议版本不匹配，请同步更新');
   const info = JSON.parse(raw) as { version?: number; name?: string; directory?: string; guarded?: boolean; taskPolicy?: boolean; pid?: unknown };
-  if (info.version !== 1 || info.name !== name || (workspace && info.directory !== workspace.directory))
+  if (info.version !== 2 || info.name !== name || (workspace && info.directory !== workspace.directory))
     throw new Error('成员版本、身份或目录不匹配');
   if (guarded && (info.guarded !== true || info.taskPolicy !== true)) throw new Error('目标未启用匹配的 pi-plan 成员策略，未发送正文');
   return { pid: typeof info.pid === 'number' && Number.isInteger(info.pid) && info.pid > 0 ? info.pid : undefined };

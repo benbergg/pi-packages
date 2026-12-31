@@ -19,6 +19,10 @@ async function gitAsync(cwd: string, ...args: string[]) {
   return stdout.trim();
 }
 
+export function resolveCommit(cwd: string, base: string) {
+  return gitAsync(cwd, 'rev-parse', '--verify', '--end-of-options', `${base}^{commit}`);
+}
+
 export interface WorktreeBootstrapConfig {
   cloneDirs?: string[];
   copyFiles?: string[];
@@ -126,7 +130,7 @@ export async function createWorkspaceAsync(cwd: string, team: string, name: stri
   if (!base.trim()) throw new Error('base 不能为空');
   const [repoRoot, baseSha] = await Promise.all([
     gitAsync(cwd, 'rev-parse', '--show-toplevel'),
-    gitAsync(cwd, 'rev-parse', '--verify', '--end-of-options', `${base}^{commit}`),
+    resolveCommit(cwd, base),
   ]);
   const directory = path.join(root, team, name);
   const branch = `pi/${team}/${name}`;

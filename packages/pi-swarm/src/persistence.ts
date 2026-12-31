@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { LaunchMode } from '../../pi-protocol/index.ts';
 import type { WarpSurfaceHandle } from './warp-ipc.ts';
 import type { Workspace } from './worktrees.ts';
+import type { Dispatch } from './delegation.ts';
 import type { RecordItem } from './protocol.ts';
 
 export interface MemberMeta {
@@ -14,7 +15,9 @@ export interface MemberMeta {
 }
 
 export interface RoomSnapshot {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
+  queue?: Dispatch[];
+  stopped?: [Dispatch, string][];
   cwd: string;
   updatedAt: number;
   anchorTabId?: string;
@@ -74,7 +77,9 @@ export function findRecoverableSnapshots(cwd: string, targetRoom?: string): Arra
     if (!isValidRoomPath(targetRoom)) throw new Error('无效的团队目录地址');
     const file = join(targetRoom, 'state.json');
     if (!existsSync(file)) throw new Error(`未找到可恢复的团队状态：${file}`);
-    candidates.push({ room: targetRoom, snapshot: JSON.parse(readFileSync(file, 'utf8')) as RoomSnapshot });
+    const snapshot = JSON.parse(readFileSync(file, 'utf8')) as RoomSnapshot;
+    if (snapshot.cwd !== cwd || ![1, 2, 3].includes(snapshot.version)) throw new Error('团队目录或快照版本不匹配');
+    candidates.push({ room: targetRoom, snapshot });
     return candidates;
   }
   const searchDirs = new Set<string>(['/tmp', roomsBaseDir()]);
@@ -89,7 +94,7 @@ export function findRecoverableSnapshots(cwd: string, targetRoom?: string): Arra
       if (!existsSync(file)) continue;
       try {
         const snapshot = JSON.parse(readFileSync(file, 'utf8')) as RoomSnapshot;
-        if ((snapshot.version === 1 || snapshot.version === 2) && snapshot.cwd === cwd) {
+        if ([1, 2, 3].includes(snapshot.version) && snapshot.cwd === cwd) {
           candidates.push({ room, snapshot });
         }
       } catch { /* skip corrupt snapshot */ }

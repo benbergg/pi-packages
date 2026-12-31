@@ -130,7 +130,7 @@ async function setupSession(t, { withWarp, withUI = true }) {
   const model = modelRuntime.getModel("openai", "gpt-4o");
   assert.ok(model);
   const paths = [resolve(import.meta.dirname, "../extensions/plan.ts")];
-  if (withWarp) paths.push(resolve(import.meta.dirname, "../../pi-warp/index.ts"));
+  if (withWarp) paths.push(resolve(import.meta.dirname, "../../pi-swarm/index.ts"));
   const eventBus = createEventBus();
   const resourceLoader = new DefaultResourceLoader({
     agentDir,
@@ -241,7 +241,7 @@ test("request_advisory falls back to single-session advisory without pi-warp", a
   await f.session.waitForIdle();
 
   assert.equal(f.toolResults[0].isError, false);
-  assert.match(f.toolResults[0].result.content[0].text, /未加载 pi-warp/);
+  assert.match(f.toolResults[0].result.content[0].text, /未加载 pi-swarm/);
   assert.match(f.toolResults[0].result.content[0].text, /不能视为独立验证/);
   assert.doesNotMatch(f.toolResults[0].result.content[0].text, /架构与稳定性专家/);
 });

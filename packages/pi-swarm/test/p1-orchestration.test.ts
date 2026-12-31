@@ -41,9 +41,10 @@ function makeFakePi() {
 function makeCtx(cwd: string): ExtensionContext {
   return {
     cwd,
-    hasUI: false,
+    hasUI: true,
     isIdle: () => true,
     ui: {
+      confirm: async () => true,
       notify() {},
       setStatus() {},
       setWidget() {},
@@ -114,12 +115,14 @@ test('P1-2: agent_spawn barrier=true holds partial completions and wakes main on
     await Promise.all(servers.map(s => new Promise<void>(r => s.close(() => r()))));
   });
 
+  const root = await fake.tools.get('agent_root')!.execute('root', { action: 'start', goal: '汇合', acceptance: '全部回报', estimate: '两位' }, undefined, undefined, ctx) as { details: {rootId: string} };
+  const { rootId } = root.details;
   const spawnTool = fake.tools.get('agent_spawn')!;
-  const r1 = (await spawnTool.execute('c1', { name: 'a1', task: 'task 1', barrier: true }, undefined, undefined, ctx)) as {
+  const r1 = (await spawnTool.execute('c1', { rootId, name: 'a1', task: 'task 1', barrier: true }, undefined, undefined, ctx)) as {
     content: Array<{ text: string }>;
     details: { taskId: string };
   };
-  const r2 = (await spawnTool.execute('c2', { name: 'a2', task: 'task 2', barrier: true }, undefined, undefined, ctx)) as {
+  const r2 = (await spawnTool.execute('c2', { rootId, name: 'a2', task: 'task 2', barrier: true }, undefined, undefined, ctx)) as {
     content: Array<{ text: string }>;
     details: { taskId: string };
   };

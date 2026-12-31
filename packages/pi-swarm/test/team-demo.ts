@@ -37,12 +37,16 @@ function demo(host?: ExtensionAPI) {
   }, host);
   async function wait(name: string, dependsOn: string) {
     const task = name === 'api' ? '检查 API response 字段\n任务中段：核实空值\n任务末尾：给出证据' : '核对依赖';
-    await main.call('agent_spawn', { name, task });
+    const { details } = await main.call('agent_spawn', { name, task });
     const child = children.get(name)!;
     await child.emit('message_start', { message: { role: 'custom', ...child.messages[0] } });
-    const text = `已完成字段核对\n回报中段：缺少示例\n回报末尾：详见契约\n${JSON.stringify({ warpTask: 'blocked', reason: '缺少接口示例', dependsOn })}`;
+    const text = process.env.DEMO_STAGE === 'review' ? '接口示例核对结果' : `已完成字段核对\n回报中段：缺少示例\n回报末尾：详见契约\n${JSON.stringify({ warpTask: 'blocked', reason: '缺少接口示例', dependsOn })}`;
     await child.emit('turn_end', { message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' }, toolResults: [] });
     await child.emit('agent_settled');
+    if (process.env.DEMO_STAGE === 'review' && name !== 'api') {
+      const decision = name === 'docs' ? { decision: 'reject', reason: '缺少版本来源' } : { decision: 'accept', evidence: '已核对接口定义' };
+      await main.call('agent_accept', { taskId: details.taskId, ...decision });
+    }
   }
   return {
     async start() {

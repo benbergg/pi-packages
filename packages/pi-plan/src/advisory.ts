@@ -171,6 +171,6 @@ export function buildSingleSessionAdvisoryPrompt(p: Plan, advisors: AdvisorSpec[
 export function advisoryRequestPrompt(scope: string, mode: AdvisoryMode, canDispatch: boolean): string {
   const next = canDispatch
     ? `需要独立取证时调用 plan_record，request.action 为 request_advisory，mode 为 ${mode}，显式提供 scope、advisors（role、focus）和所需额外只读 tools。`
-    : "未加载 pi-warp 或无交互界面，仅在当前会话取证，不能视为独立验证。";
+    : "未加载 pi-swarm 或无交互界面，仅在当前会话取证，不能视为独立验证。";
   return `只读研究：${scope}。尚未授权派工。${next}`;
 }

@@ -31,11 +31,22 @@ export interface EventBusLike {
   emit(event: string, data: unknown): void;
 }
 
+export interface WorkerWriteScope {
+  writeGlobs?: string[];
+  forbiddenPaths?: string[];
+  allowBash?: boolean;
+}
+
 export interface WarpPolicySnapshot {
   protocolVersion: number;
   ready: boolean;
   taskPolicy?: boolean;
   grant?: object;
+  revision?: number;
+  writeScope?: WorkerWriteScope;
+  checkIntegration?: (paths: string[]) => void;
+  goal?: string;
+  acceptance?: string;
   scope?: string;
   allowedTools?: string[];
   memberBriefs?: Record<string, string>;
@@ -53,6 +64,7 @@ export interface WarpCapabilities {
 export interface WarpAssignmentState {
   protocolVersion: number;
   mode?: WorkspaceMode;
+  writeScope?: WorkerWriteScope;
   allowedTools?: string[];
 }
 

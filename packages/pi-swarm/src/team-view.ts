@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { ExtensionAPI, Theme } from '@earendil-works/pi-coding-agent';
+import { verdict } from './delegation.ts';
 import { Text, truncateToWidth, visibleWidth, type Component } from '@earendil-works/pi-tui';
 import type { Outcome, RecordItem, MemberStatus } from './team.ts';
 
@@ -42,6 +43,8 @@ export function memberView(name: string, state: MemberStatus['state'], mode: Rec
     const status = item.report ? outcome(item.report) : {
       label: label + (state === 'offline' ? ' · 结果未知' : ''), urgent: state === 'offline' || item.delivery === '投递不确定',
     };
+    const decision = verdict(item);
+    if (decision) status.label += ` · ${decision}`;
     urgent = status.urgent;
     const prefix = items.length === 1 ? `${title} · ` : item === items.at(-1) ? '  最近派工 · ' : '  此前记录 · ';
     lines.push(...statusLines(prefix, status), { text: `  ${short(item.task)} · ${recent(item.activity)}`, color: 'dim' });

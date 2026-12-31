@@ -9,6 +9,7 @@ import {
 } from "../../../pi-protocol/index.ts";
 import { loadAdvisoryState, saveAdvisoryState } from "./advisory-store.ts";
 import {
+  checkWriteCapability,
   formatNormalizedVerdictBanner,
   formatUnstructuredReviewReminder,
   normalizeReviewVerdict,
@@ -32,6 +33,20 @@ export function registerWarpEvents(runtime: PlanRuntime) {
       if (session.executing && session.grant?.collaboration) {
         policy.scope = session.current?.scope;
         policy.grant = session.grant;
+        policy.revision = session.current?.decisionRevision;
+        const { cwd, grantSpec } = session.grant;
+        if (grantSpec) {
+          const { writeGlobs, forbiddenPaths, allowBash } = grantSpec;
+          policy.writeScope = { writeGlobs, forbiddenPaths, allowBash };
+          policy.checkIntegration = paths => {
+            for (const path of paths) {
+              const violation = checkWriteCapability(cwd, path, grantSpec);
+              if (violation) throw new Error(violation);
+            }
+          };
+        }
+        policy.goal = session.current?.goal;
+        policy.acceptance = session.current?.milestones?.map(m => m.name).join('；');
       } else if (session.deepReviewGrant) {
         policy.scope = session.deepReviewGrant.scope;
         policy.grant = session.deepReviewGrant;

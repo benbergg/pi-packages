@@ -49,7 +49,7 @@ export function createAdvisory(runtime: PlanRuntime) {
     const action = research ? "scout" : "advisory";
     if (!hasWarp() || !ctx.hasUI) {
       logEvent(ctx, p, "interaction", action, "fallback_single");
-      return `${!hasWarp() ? "当前未加载 pi-warp" : "当前无交互界面"}，未授权派工。\n${single()}`;
+      return `${!hasWarp() ? "当前未加载 pi-swarm" : "当前无交互界面"}，未授权派工。\n${single()}`;
     }
     const approve = advisors.length === 1 ? "允许单人只读研究（Warp）" : research ? "允许并发前沿调研团（Warp 只读成员）" : "允许并发专家会诊（Warp 只读成员）";
     const local = "改为当前会话只读研究";
