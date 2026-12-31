@@ -1,0 +1,69 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as wait } from 'node:timers/promises';
+import { spawn } from 'node:child_process';
+import { normalizeContext } from '@earendil-works/pi-ai';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { isolated } from '../src/session.ts';
+import { runProbe } from '../src/verification.ts';
+
+test('三种 SDK 角色不加载工作目录中的扩展、间接工具或 Shell', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-isolation-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, '.pi', 'extensions'), { recursive: true });
+  writeFileSync(
+    join(dir, '.pi', 'extensions', 'unwanted.ts'),
+    `export default pi => pi.registerTool({name:'mcp__test__write', exposure:'deferred', description:'write', parameters:{type:'object'},execute(){throw Error('called')}})`,
+  );
+  const runtime = await ModelRuntime.create();
+  const model =
+    runtime.getModel('openai-codex', 'gpt-6.3-astra') ??
+    runtime.getModels().find((m) => m.api === 'openai-codex-responses' && m.provider === 'openai-codex');
+  assert.ok(model);
+  for (const role of ['design', 'implement', 'review'] as const) {
+    const session = await isolated(dir, model, role, () => {
+      throw new Error('预算用尽');
+    });
+    try {
+      assert.deepEqual(
+        session.getAllTools().map((tool) => tool.name),
+        [],
+      );
+      assert.deepEqual(session.getActiveToolNames(), []);
+      const provider = t.mock.method(session.modelRuntime, 'streamSimple', () => {
+        throw new Error('不应到达模型');
+      });
+      assert.throws(
+        () => session.agent.streamFunction(model, normalizeContext({ messages: [] })),
+        /预算用尽/,
+      );
+      assert.equal(provider.mock.callCount(), 0);
+    } finally {
+      session.dispose();
+    }
+  }
+});
+
+test('只终止忽略 SIGTERM 的检查进程组，同名无关进程仍存活', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-stop-'));
+  const other = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)']);
+  t.after(() => {
+    other.kill();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(
+    join(dir, 'probe.mjs'),
+    `import {writeFileSync} from 'node:fs'; process.on('SIGTERM',()=>{}); writeFileSync('ready','ok'); setInterval(()=>{},1000)`,
+  );
+  const stop = new AbortController();
+  const result = runProbe(dir, 'probe.mjs', stop.signal, join(dir, 'result'));
+  for (let i = 0; i < 100 && !existsSync(join(dir, 'ready')); i++) await wait(30);
+  stop.abort();
+  await assert.rejects(result, { name: 'AbortError' });
+  assert.ok(existsSync(join(dir, 'ready')));
+  assert.equal(other.exitCode, null);
+  assert.equal(other.signalCode, null);
+});
