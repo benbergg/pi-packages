@@ -1,5 +1,6 @@
 import { Type, type Static, type TSchema } from 'typebox';
 import { Value } from 'typebox/value';
+import { Experiment } from './vortex.ts';
 
 const text = Type.String({ pattern: '\\S' });
 const names = Type.Array(text, { uniqueItems: true });
@@ -24,6 +25,7 @@ export const ContractSchema = Type.Object(
       { minItems: 1 },
     ),
     manual: Type.Optional(names),
+    vortex: Type.Optional(Experiment),
     budget: Type.Integer({ minimum: 1, maximum: 20 }),
   },
   { additionalProperties: false },
@@ -74,6 +76,7 @@ export function decode<T extends TSchema>(schema: T, raw: string): Static<T> {
 }
 
 export function order(plan: Plan, contract?: Contract) {
+  if (contract?.vortex && plan.steps.length !== 1) throw new Error('有界实验只允许一个优化步骤');
   const ids = new Set(plan.steps.map((step) => step.id));
   if (ids.size !== plan.steps.length) throw new Error('任务编号重复');
   const covered = new Set<string>();
@@ -98,7 +101,17 @@ export function order(plan: Plan, contract?: Contract) {
 }
 
 export async function draft(ask: Ask, goal: string, sources: string, contract?: Contract) {
-  const facts = JSON.stringify({ goal, contract, sources });
+  const facts = JSON.stringify({
+    goal,
+    contract,
+    sources,
+    ...(contract?.vortex
+      ? {
+          experiment:
+            '优化任务只用一个实施步骤，必须保留所有功能观察值。以配对耗时 P50、P95 同降为目标，受控运行器负责实验。',
+        }
+      : {}),
+  });
   const shape = `输出单个 JSON：{"subject":"中文提交摘要（不含前缀）","behavior":"以具体输入说明前后结果和关键反例","design":"Markdown SDD：现状证据、根因、设计决策、从入口到输出的机制、异常与兼容、取舍","questions":[],"steps":[{"id":"T1","goal":"具体行为","files":["待改文件"],"dependsOn":[],"checks":["检查ID"],"done":"可验证完成条件"}]}。behavior 限 90 字，只解释关键差异，design 限 500 字。若有 contract，只有列出的 probes 是本轮自动执行依据，done 只引用这些检查，不能承诺临时脚本、未登记的用例或手工步骤。发现需求无法由这些检查验证时放入 questions。严格使用 files 与 probes.id，覆盖每个检查，一次能验证的修复只拆一个任务。无 contract 时仅规划，给出建议检查。业务歧义写入 questions，展示同一输入下两种不同结果；不要把建议说成事实。`;
   let feedback = '';
   for (let attempt = 0; attempt < 2; attempt++) {

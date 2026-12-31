@@ -1,4 +1,6 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import {
   getAgentDir,
@@ -17,6 +19,12 @@ export function summary(f: Factory, rev: Revision) {
     `${site.repo} @ ${site.base.slice(0, 10)} → ${site.branch}`,
     `可写：${rev.contract?.files.join('、') ?? '无'} · ${model} 剩余 ${budget - used} 次请求`,
     ...(rev.contract?.probes ?? []).map((p) => `${p.id} · node ${p.script} · ${p.scenario}`),
+    ...(rev.contract?.vortex
+      ? [
+          `Vortex · ${rev.contract.vortex.script} · 最多 ${rev.contract.vortex.rounds} 轮 + 最终复验 1 次 · 每次预热 ${rev.contract.vortex.warmup} 对再测 ${rev.contract.vortex.pairs} 对 AB/BA · 两分位均下降且行为不变才采纳`,
+          `行为：${JSON.stringify(rev.contract.vortex.expected)}`,
+        ]
+      : []),
     ...(rev.contract?.manual ?? []).map((s) => `人工验收：${s}`),
     ...(rev.local.length ? [`本地差异不带入：${rev.local.join('、')}`] : []),
     ...rev.blockers.map((b) => `待解决：${b}`),
@@ -44,7 +52,9 @@ async function review(ctx: ExtensionCommandContext, f: Factory, rev: Revision) {
   while (true) {
     const submit = rev.contract?.manual?.length
       ? '批准开发，指定项人工验收后本地提交'
-      : '批准自动修复并本地提交';
+      : rev.contract?.vortex
+        ? '批准有界实验，达标后本地提交'
+        : '批准自动修复并本地提交';
     const verify = '批准至阶段验证，不提交';
     const options = [
       '查看设计、任务及判据',
@@ -91,6 +101,22 @@ async function review(ctx: ExtensionCommandContext, f: Factory, rev: Revision) {
   }
 }
 
+// SQLite releases the local writer lock on process exit, including crashes.
+export function claim(root: string, id: string) {
+  const dir = join(root, id);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(join(dir, 'owner.sqlite'));
+  try {
+    db.exec('BEGIN IMMEDIATE');
+  } catch (error) {
+    db.close();
+    if (error instanceof Error && 'errcode' in error && error.errcode === 5)
+      throw new Error('该任务正在另一会话中运行');
+    throw error;
+  }
+  return () => db.close();
+}
+
 export default function factory(pi: ExtensionAPI) {
   const root = join(getAgentDir(), 'pi-factory');
   let active: { job: Factory; stop: AbortController; done: Promise<void> } | undefined;
@@ -119,6 +145,7 @@ export default function factory(pi: ExtensionAPI) {
             '可信仓库：从 HEAD 读取 .pi/factory.json，发送目标和指定源码给当前 openai-codex 模型。无配置时仅根据文件列表起草，不可开工。',
             'files 为可写文件，context 为只读文件；probes 的 Node 脚本输出单个 JSON，before 为复现值、expected 为目标值。',
             '示例：{"files":["src/calc.ts"],"budget":12,"probes":[{"id":"sum","script":"test/observe.mjs","scenario":"1+2","before":12,"expected":3}]}',
+            '可选 vortex: {script,rounds,warmup,pairs,expected:{refs,ax,marked,click,readback}}。预配 Node 入口从 argv[2] 读取 {control,candidate,order}，按顺序返回每对两条 {tree,instance,build,reset,ms,observed}。性能任务的功能判据保持不变。',
             '任务按编号保存在 pi-factory 目录。每次恢复都需重新确认执行权限。',
           ].join('\n'),
         );
@@ -128,23 +155,32 @@ export default function factory(pi: ExtensionAPI) {
       const repo = git(ctx.cwd, 'rev-parse', '--show-toplevel').trim();
       const model = ctx.model;
       const stop = new AbortController();
-      const job = new Factory(
-        root,
-        repo,
-        `${model.provider}/${model.id}`,
-        {
-          ask: (role, prompt, signal, charge) => request(repo, model, role, prompt, signal, charge),
-          confirm: (check, tree, evidence, signal) =>
-            ctx.ui.confirm(check, `${tree}\n${evidence}`, { signal }),
-          progress: (message) => ctx.ui.setStatus('factory', message.split('\n')[0]),
-        },
-        stop.signal,
-        id,
-      );
+      const taskId = id ?? randomUUID().slice(0, 12);
+      let release: (() => void) | undefined;
+      let job: Factory;
+      try {
+        release = claim(root, taskId);
+        job = new Factory(
+          root,
+          repo,
+          `${model.provider}/${model.id}`,
+          {
+            ask: (role, prompt, signal, charge) => request(repo, model, role, prompt, signal, charge),
+            confirm: (check, tree, evidence, signal) =>
+              ctx.ui.confirm(check, `${tree}\n${evidence}`, { signal }),
+            progress: (message) => ctx.ui.setStatus('factory', message.split('\n')[0]),
+          },
+          stop.signal,
+          taskId,
+        );
+      } catch (error) {
+        release?.();
+        return ctx.ui.notify(String(error), 'error');
+      }
       last = job;
-      if (job.task.phase === '已交付') return ctx.ui.notify(job.status());
       async function start() {
         try {
+          if (job.task.phase === '已交付') return;
           const pending = job.task.pending;
           const rev = pending
             ? await job.design(pending.goal, pending.expected)
@@ -156,6 +192,7 @@ export default function factory(pi: ExtensionAPI) {
           job.task.reason = String(error);
           job.save(stop.signal.aborted ? '已暂停' : '阻塞');
         } finally {
+          release!();
           ctx.ui.notify(job.status(), job.task.phase === '阻塞' ? 'error' : 'info');
           ctx.ui.setStatus('factory', undefined);
           active = undefined;

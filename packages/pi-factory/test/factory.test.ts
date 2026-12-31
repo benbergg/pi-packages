@@ -15,7 +15,8 @@ import { join } from 'node:path';
 import { Factory, type Host } from '../src/controller.ts';
 import { apply, git, head, prepare, readBase, stage } from '../src/git.ts';
 import { draft, order, type Contract, type Plan } from '../src/plan.ts';
-import { summary } from '../extensions/factory.ts';
+import { compare, schedule } from '../src/vortex.ts';
+import { claim, summary } from '../extensions/factory.ts';
 
 const contract: Contract = {
   budget: 20,
@@ -55,6 +56,14 @@ function fixture(t: TestContext, c = contract) {
     join(repo, 'exists.mjs'),
     `import {existsSync} from 'node:fs';console.log(existsSync('extra.json'))`,
   );
+  if (c.vortex)
+    writeFileSync(
+      join(repo, 'trial.mjs'),
+      `import {execFileSync} from 'node:child_process';
+    const {order}=JSON.parse(process.argv[2]);
+    console.log(JSON.stringify(order.map(({trees})=>trees.map(tree=>({tree,instance:'browser'+tree,build:'build'+tree,reset:true,ms:Number(execFileSync('git',['show',tree+':speed.txt'])),observed:${JSON.stringify(c.vortex.expected)}})))));`,
+    );
+  if (c.vortex) writeFileSync(join(repo, 'speed.txt'), '100');
   writeFileSync(join(repo, '.pi/factory.json'), JSON.stringify(c));
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'test: 初始化');
@@ -82,6 +91,89 @@ function fixture(t: TestContext, c = contract) {
   const f = open();
   return { root, repo, host, calls, base, open, f };
 }
+
+const experiment = {
+  script: 'trial.mjs',
+  pairs: 4,
+  warmup: 1,
+  rounds: 2,
+  expected: { refs: 1, ax: 2, marked: 41, click: 'target', readback: 'ok' },
+};
+
+test('配对差而非分位数相减；保留慢样、排除预热，实例混用与样本不足不可采信', () => {
+  const raw = schedule(experiment, 'a', 'b').map(({ trees }, i) =>
+    trees.map((tree) => ({
+      tree,
+      build: tree,
+      instance: tree,
+      reset: true,
+      observed: experiment.expected,
+      ms: (tree === 'a' ? [1, 10, 20, 30, 40] : [200, 19, 9, 39, 29])[i],
+    })),
+  );
+  const check = () => compare(experiment, 'a', 'b', raw);
+  assert.deepEqual(check(), { status: 'rejected', reason: '未达双降', p50: -11, p95: 9 });
+  raw[1][0].instance = 'b';
+  assert.equal(check().status, 'unverified');
+  raw.pop();
+  assert.equal(check().status, 'unverified');
+});
+
+test('固定样本模拟实验：100→80→90 只交付 80，最终重新对比 100', async (t) => {
+  const { f, host, base, repo } = fixture(t, {
+    ...contract,
+    files: ['speed.txt'],
+    vortex: experiment,
+    probes: [{ ...contract.probes[0], expected: contract.probes[0].before }],
+  });
+  const ask = host.ask;
+  let count = 0;
+  host.ask = async (role, ...args) => {
+    if (role === 'design') return JSON.stringify({ ...plan, steps: [{ ...step, files: ['speed.txt'] }] });
+    if (role === 'implement')
+      return JSON.stringify({
+        edits: [{ path: 'speed.txt', oldText: count ? '80' : '100', newText: count++ ? '90' : '80' }],
+      });
+    return ask(role, ...args);
+  };
+  await f.design('优化耗时');
+  await f.approve(1, 'deliver');
+  assert.equal(git(f.task.site.work, 'show', 'HEAD:speed.txt'), '80');
+  const request = JSON.parse(readFileSync(join(f.task.evidence!, 'request.json'), 'utf8'));
+  assert.equal(request.control, git(repo, 'rev-parse', `${base}^{tree}`).trim());
+  assert.equal(request.candidate, git(f.task.site.work, 'rev-parse', 'HEAD^{tree}').trim());
+  assert.equal(count, 2);
+});
+
+test('实验退化不改交付工作树，不生成优化提交', async (t) => {
+  const { f, host, base } = fixture(t, {
+    ...contract,
+    files: ['speed.txt'],
+    vortex: { ...experiment, rounds: 1 },
+    probes: [{ ...contract.probes[0], expected: contract.probes[0].before }],
+  });
+  const ask = host.ask;
+  host.ask = async (role, ...args) => {
+    if (role === 'design') return JSON.stringify({ ...plan, steps: [{ ...step, files: ['speed.txt'] }] });
+    if (role === 'implement')
+      return JSON.stringify({ edits: [{ path: 'speed.txt', oldText: '100', newText: '120' }] });
+    return ask(role, ...args);
+  };
+  await f.design('优化耗时');
+  await assert.rejects(f.approve(1, 'deliver'), /未达标/);
+  assert.equal(head(f.task.site.work), base);
+  assert.equal(git(f.task.site.work, 'status', '--porcelain'), '');
+  assert.equal(f.task.delivery, undefined);
+});
+
+test('准备中断仅遗留本任务基线分支时重用，无恢复意图不接管', (t) => {
+  const { f, repo, base } = fixture(t);
+  const site = f.task.site;
+  git(repo, 'branch', site.branch, base);
+  assert.throws(() => prepare(site, false), /不能接管/);
+  prepare(site, true);
+  assert.equal(head(site.work), base);
+});
 
 test('独立反查发现遗漏，重拟后仍有业务歧义不得代选', async () => {
   let n = 0;
@@ -269,8 +361,34 @@ test('无效审核与未核实反例不能放行', async (t) => {
   }
 });
 
-test('多一行即失败，不得用人工确认豁免；检查失败触发自动补修', async (t) => {
-  const { f, host } = fixture(t, { ...contract, manual: ['布局'] });
+test('同一任务由一个会话独占，结束后允许重新恢复', async (t) => {
+  const { root, f } = fixture(t);
+  const release = claim(root, f.task.id);
+  try {
+    await f.design('修复');
+    assert.throws(() => claim(root, f.task.id), /另一会话/);
+  } finally {
+    release();
+  }
+  claim(root, f.task.id)();
+});
+
+test('根据本版预期重新判断有无差异', async (t) => {
+  const p = contract.probes[0];
+  const { f } = fixture(t);
+  assert.match((await f.design('无变化', [p.before])).blockers.join(), /差异/);
+  await assert.rejects(f.approve(1, 'deliver'), /缺少/);
+  const unchanged = fixture(t, { ...contract, probes: [{ ...p, expected: p.before }] }).f;
+  assert.deepEqual((await unchanged.design('有变化', [p.expected])).blockers, []);
+});
+
+test('多一行即失败；自动补修写入后中止验证，恢复先验现有修复，不额外请求改写', async (t) => {
+  const { f, host, open } = fixture(t, { ...contract, manual: ['布局'] });
+  const stop = new AbortController();
+  f.signal = stop.signal;
+  host.progress = () => {
+    if (edits === 2 && f.task.phase === '验证') stop.abort();
+  };
   let edits = 0,
     approvals = 0;
   const ask = host.ask;
@@ -284,6 +402,11 @@ test('多一行即失败，不得用人工确认豁免；检查失败触发自�
     return true;
   };
   await f.design('修复');
-  await f.approve(1, 'deliver');
+  await assert.rejects(f.approve(1, 'deliver'), /abort/i);
+  assert.equal(f.task.attempt, 1);
+  assert.equal(approvals, 0);
+  const resumed = open(f.task.id);
+  await resumed.approve(1, 'deliver');
+  assert.equal(edits, 2);
   assert.equal(approvals, 1);
 });

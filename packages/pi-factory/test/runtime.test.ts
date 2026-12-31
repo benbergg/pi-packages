@@ -47,6 +47,33 @@ test('三种 SDK 角色不加载工作目录中的扩展、间接工具或 Shell
   }
 });
 
+test('真实 SDK 遇到可重试 503 时只调用一次 SSE 传输，不发外部请求', async (t) => {
+  const runtime = await ModelRuntime.create();
+  const original = runtime
+    .getModels()
+    .find((m) => m.provider === 'openai-codex' && m.api === 'openai-codex-responses');
+  assert.ok(original);
+  const model = { ...original, baseUrl: 'http://127.0.0.1:1' };
+  const charge = t.mock.fn();
+  const session = await isolated(tmpdir(), model, 'review', charge);
+  t.after(() => session.dispose());
+  const transport = t.mock.method(
+    globalThis,
+    'fetch',
+    async () => new Response('unavailable', { status: 503 }),
+  );
+  const payload = Buffer.from(
+    JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' } }),
+  ).toString('base64url');
+  const stream = await session.agent.streamFunction(model, normalizeContext({ messages: [] }), {
+    apiKey: `fixture.${payload}.fixture`,
+  });
+  const result = await stream.result();
+  assert.equal(result.stopReason, 'error');
+  assert.equal(transport.mock.callCount(), 1, result.errorMessage);
+  assert.equal(charge.mock.callCount(), 1);
+});
+
 test('只终止忽略 SIGTERM 的检查进程组，同名无关进程仍存活', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-stop-'));
   const other = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)']);

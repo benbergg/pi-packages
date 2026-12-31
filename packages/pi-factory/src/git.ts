@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import { configFile, ContractSchema, decode, type Contract, type Edit } from './plan.ts';
 
 export function git(dir: string, ...args: string[]) {
@@ -52,6 +51,7 @@ export function readBase(repo: string, base: string) {
   if (contract) {
     const ids = new Set<string>();
     const inputs = [...(contract.context ?? []), ...contract.probes.map((p) => p.script)];
+    if (contract.vortex) inputs.push(contract.vortex.script);
     for (const path of new Set([...contract.files, ...inputs])) {
       relativePath(path);
       if (path === configFile || (inputs.includes(path) && contract.files.includes(path)))
@@ -65,8 +65,6 @@ export function readBase(repo: string, base: string) {
       if (ids.has(p.id)) throw new Error(`检查编号重复：${p.id}`);
       ids.add(p.id);
     }
-    if (!contract.probes.some((p) => !isDeepStrictEqual(p.before, p.expected)))
-      blockers.push('缺少能在基线复现的差异');
   } else blockers.push(`缺少已提交的 ${configFile}，仅可确认设计`);
   return {
     contract,
@@ -103,8 +101,12 @@ export function prepare(site: Site, recovering: boolean) {
   if (existsSync(work)) {
     if (!recovering) throw new Error('工作树路径已存在');
   } else {
-    if (git(repo, 'branch', '--list', branch).trim()) throw new Error('分支已存在，不能接管');
-    git(repo, 'worktree', 'add', '-b', branch, work, base);
+    if (git(repo, 'branch', '--list', branch).trim()) {
+      if (!recovering || git(repo, 'rev-parse', `refs/heads/${branch}`).trim() !== base)
+        throw new Error('分支已存在，不能接管');
+      // No --force: Git refuses a branch already checked out elsewhere.
+      git(repo, 'worktree', 'add', work, branch);
+    } else git(repo, 'worktree', 'add', '-b', branch, work, base);
   }
   checkSite(site);
 }
@@ -150,9 +152,7 @@ export async function snapshot<T>(
   candidate: string,
   run: (dir: string) => Promise<T>,
 ) {
-  git(site.repo, 'worktree', 'add', '--detach', dir, site.base);
-  try {
-    git(dir, 'read-tree', '--reset', '-u', candidate);
+  return checkout(site, dir, candidate, async () => {
     const result = await run(dir);
     if (
       tree(dir) !== candidate ||
@@ -162,6 +162,19 @@ export async function snapshot<T>(
       throw new Error('检查改写了受测工作树，证据无效');
     }
     return result;
+  });
+}
+
+export async function checkout<T>(
+  site: Site,
+  dir: string,
+  candidate: string,
+  run: (dir: string) => Promise<T>,
+) {
+  git(site.repo, 'worktree', 'add', '--detach', dir, site.base);
+  try {
+    git(dir, 'read-tree', '--reset', '-u', candidate);
+    return await run(dir);
   } finally {
     git(site.repo, 'worktree', 'remove', '--force', dir);
   }

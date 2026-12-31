@@ -3,12 +3,24 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "keywords": ["pi-package"],
-  "pi": { "extensions": ["./extensions/factory.ts"] },
-  "scripts": { "test": "node --test test/*.test.ts" },
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/factory.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "test:browser": "node --test test/exports/browser.test.ts"
+  },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.62.1"
   }
 }

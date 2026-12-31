@@ -6,11 +6,15 @@ import { checkedPath } from './git.ts';
 import type { Contract } from './plan.ts';
 
 // Project-owned Node probes are trusted code. stdout is one complete JSON observation.
-export function runProbe(cwd: string, script: string, signal: AbortSignal, log: string) {
+export function runProbe(cwd: string, script: string, signal: AbortSignal, log: string, args: string[] = []) {
   signal.throwIfAborted();
   const path = checkedPath(cwd, script, [script]);
   return new Promise<unknown>((resolve, reject) => {
-    const child = spawn(process.execPath, [path], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [path, ...args], {
+      cwd,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     const group = child.pid;
     let force: NodeJS.Timeout | undefined;
     function kill(sig: NodeJS.Signals) {
