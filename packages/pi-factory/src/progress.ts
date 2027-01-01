@@ -66,6 +66,7 @@ export function studyText(file: ResearchFile) {
   return [
     ...(file.reason ? [`限制：${file.reason}`] : []),
     '迭代建议与取舍：' + result.summary,
+    ...(file.pending.director?.answers ?? []).map(a => `业务选择：${a.question} → ${a.answer}`),
     ...(file.pending.director?.candidate?.coverage ?? []).map(c =>
       `${c.target}（${{ verified: '已核实', limited: '受限', open: '未查证' }[c.status]}）：${c.finding} ${c.evidence.join('、')}`),
     ...result.candidates.flatMap((c, i) => [

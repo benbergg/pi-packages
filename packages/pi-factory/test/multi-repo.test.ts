@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Factory, type Host } from '../src/controller.ts';
 import { git, head } from '../src/git.ts';
-import { groupPlan, runGroup, Group } from '../src/group.ts';
+import { groupPlan, runGroup, Group, unitReview } from '../src/group.ts';
 
 function fixture(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'factory-group-')));
@@ -45,8 +45,10 @@ function fixture(t: TestContext) {
     git(repo, 'add', '.');
     git(repo, 'commit', '-qm', 'test: 单元基线');
     const calls: string[] = [];
+    const prompts: string[] = [];
     const host: Host = {
-      async ask(role, _, __, charge) {
+      async ask(role, prompt, __, charge) {
+        prompts.push(prompt);
         charge();
         calls.push(role);
         return JSON.stringify(
@@ -72,7 +74,7 @@ function fixture(t: TestContext) {
     const open = (id?: string) => new Factory(root, repo, 'test/a', host, t.signal, id);
     const f = open();
     await f.design(name);
-    return { f, id: f.task.id, repo, calls, reopen: () => open(f.task.id) };
+    return { f, id: f.task.id, repo, calls, prompts, reopen: () => open(f.task.id) };
   }
   return {
     root,
@@ -89,6 +91,45 @@ function hook(repo: string, body: string) {
 function run(root: string, g: Group, units: Factory[], mode: 'deliver' | 'verify' = 'deliver') {
   return runGroup(root, g, new Map(units.map((f) => [f.task.id, f])), mode, () => {});
 }
+
+test('研究中和报告落盘后均拒绝旧批准；同域交接只用于新设计，旧组单失效', async t => {
+  const { root, unit } = fixture(t);
+  const a = await unit('A'), b = await unit('B');
+  const group = new Group(root, `${a.id} @${b.id}`);
+  const { f, prompts } = a;
+  const version = f.task.version;
+  await f.approve(version, 'design');
+  f.task.intent = 'research';
+  f.task.pending = { goal: '规划更新', director: { paths: [] } };
+  const check = async () => {
+    await assert.rejects(f.approve(version, 'deliver'), /过期/);
+    assert.throws(() => unitReview(group.units[0], f), /尚未完成设计/);
+    assert.equal(existsSync(f.task.site.work), false);
+  };
+  f.save('设计与反查');
+  await check();
+  delete f.task.pending;
+  f.task.currentResearch = 'research.json';
+  const path = join(f.dir, f.task.currentResearch);
+  const scope = { read: ['.'], send: ['.'] };
+  const handoff = { invariants: ['保持接口'], decisions: [], ruledOut: [{ route: '重复索引' }], verificationSpecs: [{ metric: '对照指标' }] };
+  for (const [source, visible] of [[{ scope, result: { handoff } }, true],
+    [{ scope: { read: ['value'], send: ['value'] }, result: { handoff } }, false],
+    [{ scope, result: {} }, false]] as const) {
+    f.task.currentResearch = 'research.json';
+    writeFileSync(path, JSON.stringify({ base: f.task.site.base, ...source }));
+    f.save('研究完成');
+    if (visible) await check();
+    f.task.intent = 'delivery';
+    const start = prompts.length;
+    await f.design('更新');
+    for (const prompt of prompts.slice(start))
+      for (const text of ['保持接口', '重复索引', '对照指标']) assert.equal(prompt.includes(text), visible);
+    assert.throws(() => unitReview(group.units[0], f), /变化/);
+  }
+  await f.approve(f.task.version, 'deliver');
+  assert.equal(f.task.phase, '已交付');
+});
 
 test('拓扑排序拒绝循环、重名、遗漏与非任务输入', () => {
   const a = 'aaaaaaaa-aaa',

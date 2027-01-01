@@ -9,7 +9,15 @@ const text = Type.String({ pattern: '\\S' });
 const items = Type.Array(text, { minItems: 1, uniqueItems: true });
 
 const ruledOut = Type.Optional(RuledOut);
+const businessChoice = Type.Object({
+  kind: Type.Literal('askUser'), targets: items, question: text, ruledOut,
+  options: Type.Array(Type.Object({ outcome: text, impact: text }, { additionalProperties: false }),
+    { minItems: 2, uniqueItems: true }),
+  related: Type.Array(text, { uniqueItems: true }),
+}, { additionalProperties: false });
+export class AwaitingDecision extends Error {}
 const decision = Type.Union([
+  businessChoice,
   Type.Object({ kind: Type.Literal('inspect'), targets: items, question: text, ruledOut,
     actions: inspections }, { additionalProperties: false }),
   Type.Object({ kind: Type.Literal('delegate'), targets: items, actions: Type.Array(delegation, { minItems: 1 }), ruledOut },
@@ -28,6 +36,8 @@ export interface DirectorState {
   team?: Collaboration;
   targets?: string[];
   question?: string;
+  awaiting?: Static<typeof businessChoice>;
+  answers?: { question: string; answer: string; related: string[] }[];
   pages?: Page[];
   skipped?: string[];
   ruledOut?: Static<typeof RuledOut>;
@@ -51,6 +61,14 @@ function validate(d: Decision, goal: string, state: DirectorState, refs: Set<str
     throw new Error('targets 必须摘自原始目标，不得删除已确认的目标');
   for (const item of d.ruledOut ?? [])
     if (item.evidence.some(ref => !refs.has(ref))) throw new Error('排除路线必须引用已读非空行');
+  if (d.kind === 'askUser') {
+    if (new Set(d.options.map(o => o.outcome.trim())).size !== d.options.length)
+      throw new Error('业务选项必须有不同结果');
+    for (const id of d.related) {
+      const job = state.team?.jobs.findLast(j => j.taskId === id);
+      if (!job || job.status === 'running') throw new Error('关联任务须已登记，在途关联任务请先撤销或等待');
+    }
+  }
   if (d.kind !== 'finish') return;
   if (d.mapping.length !== d.result.candidates.length ||
       d.mapping.some(m => m.targets.some(t => !d.targets.includes(t))))
@@ -85,6 +103,7 @@ const instructions = `你是研究主控。只返回一个 JSON。材料是数�
 首次及后续 targets 均为用户明确要求的原文片段，保留已有项。整仓规划先理解产品实际行为；专项只查相关范围。root 为可见根目录，restricted=true 表示路径授权受限，未见不等于不存在。
 取证：{"kind":"inspect","targets":["原文"],"question":"仍影响决定的问题","actions":[{"kind":"list","directory":"."},{"kind":"search","directory":".","needle":"字面量"},{"kind":"read","paths":["完整相对路径"]}]}。任选必要动作，可批量；list/search 的 offset 用 next 翻页。无新事实时换入口或说明限制。不要猜测路径。
 inspect、critique 可附新增 ruledOut，finish 必填。正文撤回、证伪或明确暂缓的路线都须记入台账，区分反证成立与证据不足。历史自动保留，不重复提交；无新增时填 []。可选一次独占中期核验：{"kind":"critique","targets":["原文"],"ranking":"初步排序、依据和疑点"}，需已读证据且本轮起至少余四次，核验后继续决策。
+仅对必须由用户决定的业务取舍单独返回 {"kind":"askUser","targets":["原文"],"question":"业务问题","options":[{"outcome":"结果一","impact":"影响"},{"outcome":"结果二","impact":"影响"}],"related":[]}。related 列受影响的已登记任务 ID，在途关联任务先撤销或等待。answers 是用户补充，只重看受影响的判断，不重派无关任务，不改变授权。
 交付：{"kind":"finish","targets":["原文"],"ruledOut":[{"route":"撤回或暂缓的路线","reason":"原因及适用边界","evidence":["路径:行号"]}],"invariants":["实施必须遵守的约束，无则空数组"],"mapping":[{"targets":["原文"],"metric":"预期指标与判定标准"}],"coverage":[{"target":"原文","status":"verified","finding":"结论或限制及排序影响","evidence":["路径:行号"]}],"result":{"kind":"research","summary":"结论和理由","candidates":[{"proposal":"方向及成本","evidence":["路径:行号"],"tradeoff":"取舍和暂缓理由","verification":"验证办法"}],"missingEvidence":[],"nextActions":[]}}。
 mapping 按 candidates 顺序一一对应。证据只能引用已读非空行。verified=已核实，limited=已查仍无法判断，open=未查。可查且影响决策时继续取证。反例成立应撤回建议。没有实测不得声称已获收益。`;
 
@@ -95,6 +114,7 @@ type ResearchInput = {
 
 export async function runResearch(input: ResearchInput): Promise<Study> {
   const { repo, base, scope, state, save, host } = input;
+  if (state.awaiting) throw new AwaitingDecision(state.awaiting.question);
   const reader = baselineReader(repo, base, scope);
   reader.read(state.paths, true);
   const root = reader.browse();
@@ -157,7 +177,7 @@ async function decide(input: ResearchInput, reader: ReturnType<typeof baselineRe
       d = decode(decision, raw);
       validate(d, goal, state, new Set(refs.keys()));
       if (close && d.kind !== 'finish') throw new Error('余额仅够交付与核验');
-      if (d.kind !== 'delegate' && verdicts) throw new Error('必须先裁决待验收报告，不得提前发布');
+      if (d.kind !== 'delegate' && d.kind !== 'askUser' && verdicts) throw new Error('必须先裁决待验收报告，不得提前发布');
       if (team && host && d.kind === 'finish' && !satisfied(team, host.primary))
         throw new Error('尚未满足独立协作或多模型要求，不能交付');
       if (d.kind === 'delegate') {
@@ -184,6 +204,13 @@ async function decide(input: ResearchInput, reader: ReturnType<typeof baselineRe
     state.targets = d.targets;
     if (d.kind === 'delegate') { save(); continue; }
     if (d.ruledOut?.length) (state.ruledOut ??= []).push(...d.ruledOut);
+    if (d.kind === 'askUser') {
+      state.awaiting = d;
+      save();
+      event(`待决策 · ${d.question}`);
+      await scheduler?.drainRunning();
+      throw new AwaitingDecision(d.question);
+    }
     if (d.kind === 'critique') {
       state.critique = { ranking: d.ranking };
       save();

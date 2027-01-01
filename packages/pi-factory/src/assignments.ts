@@ -197,6 +197,14 @@ export function coordinator(input: {
   }
   return {
     act, schedule,
+    async drainRunning() {
+      while (jobs.some(j => j.status === 'running')) {
+        host.signal.throwIfAborted();
+        await new Promise<void>(resolve => { wake = resolve; });
+        wake = undefined;
+      }
+      host.signal.throwIfAborted();
+    },
     async wait() {
       const all = waitForAll;
       waitForAll = false;

@@ -77,6 +77,7 @@ export interface Task {
   goal?: string;
   intent?: Purpose;
   currentResearch?: string;
+  originalGoal?: string;
   previous?: string;
   scope?: Scope;
   id: string;
@@ -352,6 +353,7 @@ export class Factory {
     return raw;
   };
   revision(): Revision {
+    if (!this.task.version || this.task.pending || this.task.currentResearch) throw new Error('尚无有效交付方案');
     return load(join(this.dir, `review-${this.task.version}.json`));
   }
 
@@ -360,6 +362,7 @@ export class Factory {
     if (t.delivery) throw new Error('存在提交记录，先核实提交状态');
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     if (t.phase === '已交付') throw new Error('任务已交付');
+    if (t.intent === 'research') t.originalGoal ??= t.goal ?? goal;
     t.goal = goal;
     const scope = t.scope ?? fullScope;
     const pending: Pending =
@@ -409,7 +412,7 @@ export class Factory {
         host: this.host.crew && { ...this.host.crew, primary: t.model, signal: this.signal, runId: t.id,
           charge: job => this.charge(job.mode, undefined, undefined, job) },
         remaining: () => t.budget - t.used,
-        save: () => this.save(),
+        save: () => this.save(pending.director?.awaiting ? '待决策' : t.phase),
         event: (summary, job) => this.researchProgress(summary, job),
       });
       const { audit } = study;
@@ -488,6 +491,10 @@ export class Factory {
         });
       }
     };
+    const study = intent === 'delivery' && t.currentResearch
+      ? load<ResearchFile>(join(this.dir, t.currentResearch)) : undefined;
+    const handoff = study && study.base === base && isDeepStrictEqual(study.scope, scope)
+      ? study.result.handoff : undefined;
     const reserve = intent === 'delivery' ? 2 : 0;
     let outcome;
     for (;;) {
@@ -495,7 +502,7 @@ export class Factory {
       const files = documents();
       outcome =
         pending.audited ??
-        (await draft(this.ask, goal, JSON.stringify({ base, files }), contract, experts?.reports, {
+        (await draft(this.ask, goal, JSON.stringify({ base, files, handoff }), contract, experts?.reports, {
           intent,
           paths: Object.keys(files).filter((p) => files[p] !== null),
           checkpoint: (pending.draft ??= { round: 0 }),

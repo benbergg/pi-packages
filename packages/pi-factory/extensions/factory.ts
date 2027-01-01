@@ -18,6 +18,7 @@ import {
   type Task,
   type ResearchFile,
 } from '../src/controller.ts';
+import { AwaitingDecision } from '../src/director.ts';
 import { Group, groupStatus, runGroup, unitReview } from '../src/group.ts';
 import { git, readConfig, reconcile, type Scope } from '../src/git.ts';
 import { metric } from '../src/vortex.ts';
@@ -231,16 +232,23 @@ function describe(t: Task | Intake | Group) {
     return [`${t.id} · ${t.phase} · ${t.goal}`, t.reason, `已用 ${t.used ?? 0} 次 · ${next} 继续定位`]
       .filter(Boolean)
       .join('\n');
+  const awaiting = t.pending?.director?.awaiting;
+  const action = t.delivery ? '核对提交'
+    : awaiting ? '回答业务问题'
+    : t.pending ? '确认后继续调研'
+    : !t.currentResearch ? '核对方案与权限'
+    : t.phase === '待决策' ? '回答业务问题'
+    : t.phase === '阶段建议' ? '查看建议或继续补证' : '查看研究或继续开发';
   return [
     `${t.id} · ${t.phase} · v${t.version} · ${t.used}/${t.budget} 次请求`,
     t.goal ?? t.pending?.goal,
+    awaiting?.question,
+    ...(awaiting?.options.map(o => `${o.outcome}：${o.impact}`) ?? []),
     `${t.site.repo} @ ${t.site.base.slice(0, 10)} · ${t.model}`,
     t.reason,
     t.evidence,
     t.delivery?.commit,
-    t.phase === '已交付'
-      ? undefined
-      : `${next} ${t.delivery ? '核对提交' : t.pending ? '确认后继续调研' : t.currentResearch ? (t.phase === '待决策' ? '回答业务问题' : t.phase === '阶段建议' ? '查看建议或继续补证' : '查看研究或继续开发') : '核对方案与权限'}`,
+    t.phase === '已交付' ? undefined : `${next} ${action}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -519,9 +527,26 @@ export function registerFactory(pi: ExtensionAPI, root: string, send: typeof req
           active = { stop, done };
           return;
         }
+        let answered = false;
         if ('site' in task) {
+          if (task.delivery) reconcile(task.site, task.delivery);
           if (task.phase === '已交付') return ctx.ui.notify(describe(task));
-          if (task.currentResearch && !task.pending && !task.delivery) {
+          const director = task.pending?.director;
+          const question = director?.awaiting;
+          if (!task.delivery && director && question) {
+            const options = question.options.map((o, i) => `${i + 1}. ${o.outcome} · ${o.impact}`);
+            const choice = await ctx.ui.select(`${question.question}\n回答不改变授权；改变目标请另起调查。`,
+              [...options, '补充其他答案', '按原目标重新调查', '暂缓']);
+            if (!choice || choice === '暂缓') return;
+            if (choice === '按原目标重新调查') task = create(task.originalGoal ?? task.pending!.goal, task.id);
+            else {
+              const answer = choice === '补充其他答案' ? await ctx.ui.input(question.question) : options.find(o => o === choice);
+              if (!answer?.trim()) return;
+              (director.answers ??= []).push({ question: question.question, answer, related: question.related });
+              delete director.awaiting;
+              answered = true;
+            }
+          } else if (task.currentResearch && !task.pending && !task.delivery) {
             const study: ResearchFile = JSON.parse(
               readFileSync(join(root, task.id, task.currentResearch), 'utf8'),
             );
@@ -537,6 +562,7 @@ export function registerFactory(pi: ExtensionAPI, root: string, send: typeof req
               '查看研究报告',
               '查看专家意见',
               study.audit.questions.length ? '回答业务问题' : debate ? '继续核实分歧' : '继续补充调查',
+              '按原目标重新调查',
               '基于研究成果实施开发',
               '暂缓',
             ]);
@@ -551,13 +577,25 @@ export function registerFactory(pi: ExtensionAPI, root: string, send: typeof req
               );
               return;
             }
-            if (action === '基于研究成果实施开发') {
+            if (action === '按原目标重新调查') {
+              task = create(task.originalGoal ?? study.pending.goal, task.id);
+            } else if (action === '基于研究成果实施开发') {
               const goal = await ctx.ui.input('明确实施方向与预期行为');
               if (!goal?.trim()) return;
               task.intent = 'delivery';
               task.goal = goal;
               task.pending = { goal };
               delete task.approval;
+            } else if (study.audit.questions.length && study.pending.director) {
+              const question = study.audit.questions.join('\n');
+              const answer = await ctx.ui.input(question);
+              if (!answer?.trim()) return;
+              const state = study.pending.director;
+              (state.answers ??= []).push({ question, answer, related: [] });
+              delete state.candidate;
+              delete state.audit;
+              task.pending = study.pending;
+              answered = true;
             } else if (debate) {
               task.pending = study.pending;
             } else if (
@@ -585,13 +623,16 @@ export function registerFactory(pi: ExtensionAPI, root: string, send: typeof req
             const choice = await ctx.ui.select(describe(task), [
               ...(!exhausted ? ['继续原任务'] : []),
               ...(task.pending ? ['补充目标后重新设计'] : []),
+              ...(task.pending && purpose(task) === 'research' ? ['按原目标重新调查'] : []),
               ...(!task.prepared && !task.delivery && !existsSync(task.site.work)
                 ? ['以原目标重新选仓']
                 : []),
               '暂缓',
             ]);
             if (!choice || choice === '暂缓') return;
-            if (choice === '补充目标后重新设计') {
+            if (choice === '按原目标重新调查') {
+              task = create(task.originalGoal ?? task.pending!.goal, task.id);
+            } else if (choice === '补充目标后重新设计') {
               const change = await ctx.ui.input('补充需求或指定证据位置，将按新目标重新调查与设计');
               if (!change?.trim()) return;
               task.goal = `${task.pending!.goal}\n补充：${change}`;
@@ -599,6 +640,7 @@ export function registerFactory(pi: ExtensionAPI, root: string, send: typeof req
               task.pending = { goal: task.goal, expected: task.pending!.expected,
                 director: task.pending!.director ? { paths: [], team: team && { ...team, jobs: [] } } : undefined };
             } else if (choice === '以原目标重新选仓') {
+              if (!task.goal && !task.pending?.goal && !task.version) throw new Error('缺少原目标，请重新发起研究');
               const goal =
                 task.goal ??
                 task.pending?.goal ??
@@ -620,7 +662,7 @@ export function registerFactory(pi: ExtensionAPI, root: string, send: typeof req
         ctx.ui.notify(`${taskId} · ${join(root, taskId)}`);
         release = claim(root, taskId);
         const old = 'site' in task ? task : undefined;
-        if (old?.delivery) reconcile(old.site, old.delivery);
+        if (old && !old.pending && !old.version) throw new Error('尚无有效交付版本，请按原目标重新调查');
         if (!ctx.modelRegistry) return ctx.ui.notify('继续研究需要可用模型', 'warning');
         if (old && !purpose(old)) {
           const action = await ctx.ui.select('旧任务目标不明确，确认本次目标', [
@@ -636,6 +678,9 @@ export function registerFactory(pi: ExtensionAPI, root: string, send: typeof req
         const query = queryModels(pi.events);
         const grant = await authorize(ctx, task, !!open, query, !!openResearch);
         if (!grant) return;
+        if (answered && old?.pending && (!isDeepStrictEqual(old.pending.scope, grant.scope) ||
+          (old.pending.director?.team && !isDeepStrictEqual(old.pending.director.team.shared, grant.shared))))
+          throw new Error('材料范围已变化，不能复用原问题和回答。请按原目标重新调查。');
         const stop = new AbortController();
         const unlock = release;
         release = undefined;
@@ -746,6 +791,7 @@ export function registerFactory(pi: ExtensionAPI, root: string, send: typeof req
             await review(ctx, job, rev);
             if ('plan' in rev) view.note(`方案 v${rev.version} · ${rev.blockers.length} 项待解决`);
           } catch (error) {
+            if (error instanceof AwaitingDecision) return;
             const reason = stop.signal.aborted ? '已停止后续请求' : String(error);
             const phase = stop.signal.aborted ? '已暂停' : '阻塞';
             if (job) {

@@ -94,6 +94,35 @@ test('三项并发乱序回报：主控决定期间新增两份报告，旧候�
   assert.equal(x.ledger.filter(r => r === 'challenge').length, 1);
 });
 
+test('业务待答期间无关成员完成回报，暂缓不扣账，恢复只裁决未验收报告', async t => {
+  const x = research(t, 16);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  x.crew.send = async (job, _, _signal, charge) => {
+    charge();
+    if (job.used === 1) return JSON.stringify(read);
+    if (job.taskId === 'T3') await gate;
+    return JSON.stringify(report);
+  };
+  let turn = 0;
+  await assert.rejects(x.run(async () => {
+    if (++turn === 1) return delegate(assign('A'), assign('B'), assign('C'));
+    if (turn === 2) return delegate(accept('T1'));
+    setImmediate().then(release);
+    return { kind: 'askUser', targets, related: ['T2'], question: '优先哪项？',
+      options: [{ outcome: '吞吐', impact: '占用更多内存' }, { outcome: '内存', impact: '吞吐降低' }] };
+  }), /优先哪项/);
+  assert.deepEqual(x.jobs.map(j => j.status), ['accepted', 'reported', 'reported']);
+  const used = x.ledger.length;
+  await assert.rejects(x.run(async () => assert.fail('不能轮询')), /优先哪项/);
+  assert.equal(x.ledger.length, used);
+  x.state.answers = [{ question: x.state.awaiting!.question, answer: '吞吐', related: ['T2'] }];
+  delete x.state.awaiting;
+  const replies = [delegate(accept('T2'), accept('T3')), finish, clean];
+  await x.run(async prompt => { assert.match(prompt, /"answer":"吞吐"/); return replies.shift()!; });
+  assert.deepEqual(x.ledger.slice(used), ['design', 'design', 'challenge']);
+});
+
 test('14/20 只能派一个两次请求的成员；无余量不挪用验收与终审', async t => {
   const x = research(t, 6);
   x.crew.send = async (job, _, _signal, charge) => { charge(); return JSON.stringify(job.used === 1 ? read : report); };

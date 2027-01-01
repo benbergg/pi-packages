@@ -1,8 +1,10 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
+import { registerFactory } from '../extensions/factory.ts';
 import { Factory } from '../src/controller.ts';
 import { git, head, fullScope } from '../src/git.ts';
 import { baselineReader } from '../src/research.ts';
@@ -55,7 +57,7 @@ function setup(t: TestContext, replies: unknown[], budget = 12) {
   }
   const f = open();
   f.task.pending = { goal, director: { paths: [] } };
-  return { f, open, prompts, roles, repo, base };
+  return { f, open, prompts, roles, repo, base, root };
 }
 
 test('评测候选被反查否定后，主控可越过首批百项、改查产品反证并重排', async t => {
@@ -78,6 +80,54 @@ test('评测候选被反查否定后，主控可越过首批百项、改查产�
   const r = baselineReader(x.repo, x.base, fullScope);
   assert.equal(r.browse('a', 80).entries.length, 21);
   assert.equal(r.browse('.', 40, 'timer').next, 80);
+});
+
+test('命令恢复待决策：暂缓不发请求，答复后另经授权，按原目标重查不改历史', async t => {
+  const { f, root, repo, open } = setup(t, [initial, { kind: 'askUser', targets, question: '先优化哪项？',
+    options: [{ outcome: '吞吐', impact: '增加内存' }, { outcome: '内存', impact: '吞吐降低' }], related: [] }]);
+  await assert.rejects(f.design(goal), /先优化哪项/);
+  assert.equal(open().task.phase, '待决策');
+  const file = join(f.dir, 'task.json');
+  const before = readFileSync(file, 'utf8');
+  const prompts: string[] = [], notes: string[] = [];
+  const replies = [candidate(), clean];
+  let run!: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+  const pi = { events: { emit() {} }, on() {}, registerEntryRenderer() {}, appendEntry() {},
+    registerCommand(_: string, cmd: { handler: typeof run }) { run = cmd.handler; } };
+  registerFactory(pi as unknown as ExtensionAPI, root, async (_, __, ___, prompt, ____, charge) => {
+    charge(); prompts.push(prompt); return JSON.stringify(replies.shift());
+  });
+  const model = { api: 'openai-codex-responses', provider: 'openai-codex', id: 'a' };
+  let complete!: () => void;
+  let fail!: (error: Error) => void;
+  const done = new Promise<void>((resolve, reject) => { complete = resolve; fail = reject; });
+  const choices = ['暂缓', '1. 吞吐 · 增加内存', '暂缓', '1. 吞吐 · 增加内存', '确认启动', '按原目标重新调查', '暂缓'];
+  const ctx = { hasUI: true, cwd: repo, model, modelRegistry: { getAvailable: () => [model] }, isIdle: () => true,
+    ui: { setWidget() {}, setStatus() {}, notify(text: string) {
+      notes.push(text);
+      if (text.includes('研究完成')) complete();
+      if (text.includes('阻塞') || text.includes('Error:')) fail(new Error(text));
+    }, select: async (title: string, options: string[]) => {
+      notes.push(title); const choice = choices.shift()!; assert.ok(options.includes(choice), options.join(',')); return choice;
+    } } } as unknown as ExtensionCommandContext;
+  const resume = () => run(`resume ${f.task.id}`, ctx);
+  await resume(); await resume();
+  assert.equal(readFileSync(file, 'utf8'), before);
+  assert.equal(prompts.length, 0);
+  assert.match(notes.join('\n'), /先优化哪项/);
+  await resume(); await done;
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) assert.match(prompt, /吞吐 · 增加内存/);
+  const task = open().task;
+  const report = join(f.dir, task.currentResearch!);
+  const history = readFileSync(report, 'utf8');
+  await resume();
+  assert.equal(choices.length, 0);
+  const other = readdirSync(root).find(d => d !== task.id && d !== 'product')!;
+  assert.deepEqual(JSON.parse(readFileSync(join(root, other, 'task.json'), 'utf8')),
+    { id: other, goal, phase: '待选仓', previous: task.id });
+  assert.equal(readFileSync(report, 'utf8'), history);
+  assert.equal(prompts.length, 2);
 });
 
 test('超过四轮后仍可自主取证；专项任务直接读一次即交付', async t => {
