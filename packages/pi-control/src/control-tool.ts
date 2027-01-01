@@ -1,0 +1,162 @@
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { Type, type Static } from 'typebox';
+import * as c from './control-client.ts';
+import type { ControlStatusResponse, WaitUntil } from './types.ts';
+import { THINKING_LEVELS } from '../../pi-protocol/index.ts';
+const str = Type.Optional(Type.String()),
+  bool = Type.Optional(Type.Boolean()),
+  num = Type.Optional(Type.Integer({ minimum: 0 }));
+const strings = Type.Optional(Type.Array(Type.String()));
+const parameters = Type.Object({
+  action: Type.String({
+    enum: [
+      'start',
+      'list',
+      'status',
+      'screen',
+      'send',
+      'wait',
+      'respond',
+      'policy',
+      'events',
+      'messages',
+      'config',
+      'abort',
+      'eval',
+      'stop',
+    ],
+  }),
+  name: str,
+  sessionId: str,
+  cwd: str,
+  profile: Type.Optional(Type.Literal('factory')),
+  mode: Type.Optional(Type.Union([Type.Literal('headless'), Type.Literal('tab'), Type.Literal('split')])),
+  tabId: str,
+  extensions: strings,
+  provider: str,
+  model: str,
+  thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((x) => Type.Literal(x)))),
+  message: str,
+  wait: bool,
+  until: str,
+  timeoutMs: num,
+  since: num,
+  limit: num,
+  types: strings,
+  promptId: str,
+  index: Type.Optional(Type.Integer({ minimum: 1 })),
+  select: str,
+  answers: Type.Optional(Type.Array(Type.Object({ selected: Type.Array(Type.String()), text: str }))),
+  text: str,
+  confirm: bool,
+  cancel: bool,
+  policy: Type.Optional(
+    Type.Object({
+      autoApprovePermissions: bool,
+      autoReadPages: bool,
+      remoteEditor: bool,
+      autoApprovePatterns: strings,
+      preferredOptionPatterns: strings,
+    }),
+  ),
+  save: bool,
+  closeSurface: bool,
+  deliverAs: Type.Optional(Type.Union([Type.Literal('steer'), Type.Literal('followUp')])),
+});
+export async function toolAction(p: Static<typeof parameters>, options: c.ClientOptions = {}) {
+  const o = { ...options, timeoutMs: p.timeoutMs ?? options.timeoutMs };
+  if (p.action === 'start') {
+    const { meta } = await c.startControlSession({ ...p, ...o, sessionId: p.name ?? p.sessionId });
+    return { sessionId: meta.sessionId, mode: meta.launchMode, cwd: meta.cwd };
+  }
+  if (p.action === 'list')
+    return (await c.listControlSessions(o)).map((s) => ({
+      sessionId: s.sessionId,
+      alive: s.alive,
+      cwd: s.meta.cwd,
+    }));
+  const id = p.sessionId;
+  if (!id) throw Error('需要 sessionId');
+  async function summary(s: ControlStatusResponse, reason?: string) {
+    const { messages } = await c.getControlMessages(s.sessionId, { textOnly: true, latest: true }, o);
+    return {
+      sessionId: s.sessionId,
+      reason,
+      busy: s.busy,
+      phase: s.factory.task?.phase,
+      used: s.factory.task?.used,
+      budget: s.factory.task?.budget,
+      widgets: s.uiSnapshot.widgets,
+      statuses: s.uiSnapshot.statuses,
+      lastNotification: s.uiSnapshot.recentNotifications.at(-1),
+      pendingPrompts: s.pendingPrompts.map((q) => ({
+        ...q,
+        options: q.options?.map((label, i) => ({ index: i + 1, label })),
+      })),
+      assistant: messages.findLast((m) => m.role === 'assistant')?.text.slice(-2000),
+      milestone: messages.findLast((m) => m.customType === 'factory-milestone')?.text,
+      lastPagedContent: p.action === 'screen' ? s.uiSnapshot.lastPagedContent : undefined,
+    };
+  }
+  switch (p.action) {
+    case 'screen':
+      return summary(await c.getControlScreen(id, o));
+    case 'status':
+      return summary(await c.getControlStatus(id, o));
+    case 'send': {
+      if (!p.message) throw Error('需要 message');
+      const sent = await c.sendControlCommand(id, { message: p.message, deliverAs: p.deliverAs }, o);
+      if (!p.wait) return sent;
+      const w = await c.waitForControl(id, { ...o, sinceSeq: sent.seq });
+      return summary(w.status, w.reason);
+    }
+    case 'wait': {
+      const w = await c.waitForControl(id, { ...o, until: p.until as WaitUntil, sinceSeq: p.since });
+      return summary(w.status, w.reason);
+    }
+    case 'respond':
+      return c.respondControlPrompt(id, p, o);
+    case 'policy':
+      return c.updateControlPolicy(id, p.policy ?? {}, o);
+    case 'config':
+      return c.configControlSession(
+        id,
+        { model: p.model, provider: p.provider, thinkingLevel: p.thinking },
+        o,
+      );
+    case 'events':
+      return c.getControlEvents(id, { since: p.since, types: p.types, limit: p.limit ?? 20 }, o);
+    case 'messages':
+      return c.getControlMessages(id, { limit: p.limit ?? 5 }, o);
+    case 'abort':
+      return c.abortControlSession(id, o);
+    case 'eval':
+      return c.evalControlSession(id, { ...o, save: p.save });
+    case 'stop':
+      return c.stopControlSession(id, { ...o, closeSurface: p.closeSurface });
+    default:
+      throw Error('未知 action');
+  }
+}
+export function registerControlTool(pi: ExtensionAPI) {
+  pi.registerTool({
+    name: 'pi_control',
+    label: 'Pi 控制台',
+    description:
+      '启动与指挥本机 Pi；send(wait=true) 后按 pendingPrompts 的 id 和 1-based index 响应，默认不自动授权。',
+    parameters,
+    async execute(_id, p, signal) {
+      const result = await toolAction(p, { signal });
+      const text = JSON.stringify(result);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: text.length > 24000 ? text.slice(0, 24000) + '…（完整结果见 pi-ctl --json）' : text,
+          },
+        ],
+        details: { action: p.action },
+      };
+    },
+  });
+}

@@ -875,7 +875,7 @@ export function registerControlServer(
 
   // Opt-in command for attaching agy control to any already-running interactive Pi session.
   pi.registerCommand('warp-ctl', {
-    description: '外部控制面：/warp-ctl start [sessionId] | status | stop',
+    description: '旧版外部控制面：/warp-ctl start [sessionId] | status | stop；新会话可用 pi-control 的 /pi-ctl',
     async handler(args, ctx) {
       const [sub = 'status', idArg] = args.trim().split(/\s+/).filter(Boolean);
       if (sub === 'start') {

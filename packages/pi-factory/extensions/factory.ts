@@ -24,7 +24,7 @@ import { metric } from '../src/vortex.ts';
 import { authorize, locate, identity, prefixes } from '../src/routing.ts';
 import { monitor, registerProgress, historyText, studyText, readTimeline } from '../src/progress.ts';
 import { request, supported } from '../src/session.ts';
-import { queryFactoryTeam, queryModels, queryResearchTeam } from '../../pi-protocol/index.ts';
+import { PI_EVENTS, type FactorySnapshot, queryFactoryTeam, queryModels, queryResearchTeam } from '../../pi-protocol/index.ts';
 
 export function summary(f: Factory, rev: Revision) {
   const { site, budget, used, model } = f.task;
@@ -337,6 +337,20 @@ export function registerFactory(pi: ExtensionAPI, root: string, send: typeof req
   registerProgress(pi);
   let active: { stop: AbortController; done: Promise<void> } | undefined;
   let lastId: string | undefined;
+  pi.events?.on?.(PI_EVENTS.FACTORY_SNAPSHOT, data => {
+    const snapshot = data as FactorySnapshot;
+    Object.assign(snapshot, { available: true, active: !!active, rootDir: root, lastTaskId: lastId });
+    if (!lastId) return;
+    const t = load(root, lastId);
+    snapshot.task = { id: t.id, phase: t.phase, reason: t.reason, ...('kind' in t ? { kind: t.kind } : {
+      goal: t.goal, used: t.used, budget: t.budget, ...('site' in t ? {
+        kind: 'task' as const, version: t.version, intent: t.intent, model: t.model, repo: t.site.repo,
+        branch: t.site.branch, base: t.site.base, commit: t.delivery?.commit, evidence: t.evidence,
+        currentResearch: t.currentResearch,
+      } : { kind: 'intake' as const }),
+    }) };
+    snapshot.recentTimeline = readTimeline(join(root, lastId)).slice(-12);
+  });
   pi.on('session_shutdown', async () => {
     active?.stop.abort();
     await active?.done;

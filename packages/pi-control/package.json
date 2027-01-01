@@ -1,0 +1,11 @@
+{
+  "name": "pi-control",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "bin": { "pi-ctl": "./bin/pi-ctl.ts" },
+  "pi": { "extensions": ["./index.ts"], "skills": ["./skills"] },
+  "scripts": { "test": "node --test test/*.test.ts" },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "typebox": "*" }
+}

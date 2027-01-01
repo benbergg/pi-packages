@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { PI_EVENTS } from '../pi-protocol/index.ts';
 import { registerControlServer } from './src/control-server.ts';
 import { registerTeam } from './src/team.ts';
 import os from 'node:os';
@@ -57,7 +58,8 @@ async function reopen(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<v
 
 export default function register(pi: ExtensionAPI) {
   const teamHooks = registerTeam(pi);
-  registerControlServer(pi, teamHooks);
+  pi.events?.on?.(PI_EVENTS.TEAM_CONTROL, slot => Object.assign(slot as object, { hooks: teamHooks }));
+  registerControlServer(pi, teamHooks); // Legacy /warp-ctl sessions keep their original protocol.
   pi.registerCommand('warp-tab', {
     description: '生成 Warp 仓库入口、新建工作树模板或重开已有工作树（reopen）',
     getArgumentCompletions: prefix => {

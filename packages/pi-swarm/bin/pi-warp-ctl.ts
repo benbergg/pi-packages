@@ -25,7 +25,7 @@ import type { ControlAutoPolicy, ControlLaunchMode } from '../src/control-types.
 import type { ThinkingLevel } from '../../pi-protocol/index.ts';
 import type { WarpSplitDirection } from '../src/warp-ipc.ts';
 
-const USAGE = `pi-warp-ctl — 从 agy/外部启动、调度、监控与评估 Warp Pi 会话
+const USAGE = `pi-warp-ctl — 旧版 Warp 控制会话；新 Factory / 全 UI 评测请使用 pi-ctl --help
 
 用法：
   pi-warp-ctl start [--cwd <dir>] [--name <id>] [--mode tab|split|headless] [--tab <tabId>]
@@ -201,7 +201,7 @@ async function main() {
       lines.push(`成员用量：${status.workerUsage.turns} 回合 / ${status.workerUsage.toolCalls} 工具 / ${status.workerUsage.totalTokens} tokens / $${status.workerUsage.cost.toFixed(4)}`);
     }
     if (status.plan.active && status.plan.plan) {
-      lines.push(`pi-plan：${status.plan.plan.status} · ${status.plan.plan.goal}（里程碑 ${status.plan.plan.completedMilestones}/${status.plan.plan.milestoneCount}）`);
+      lines.push(`规划：${status.plan.plan.status} · ${status.plan.plan.goal}（里程碑 ${status.plan.plan.completedMilestones}/${status.plan.plan.milestoneCount}）`);
       const adv = status.plan.grants?.advisory;
       if (adv) {
         const membersText = adv.members.map(m => `${m.name}:${m.status}`).join(', ');

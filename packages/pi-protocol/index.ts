@@ -1,6 +1,8 @@
 export const PROTOCOL_VERSION = 1 as const;
 
 export const PI_EVENTS = {
+  FACTORY_SNAPSHOT: 'pi-factory:snapshot',
+  TEAM_CONTROL: 'pi-swarm:control-hooks',
   FACTORY_TEAM: 'pi-warp:factory-team',
   RESEARCH_TEAM: 'pi-warp:research-team',
   MODEL_QUERY: 'pi-warp:model-query',
@@ -33,6 +35,25 @@ export type TaskOutcomeStatus = '已回报' | '失败' | '已中止' | '需核�
 
 export interface EventBusLike {
   emit(event: string, data: unknown): void;
+}
+
+export interface FactoryTaskSnapshot {
+  id: string; kind: 'intake' | 'task' | 'group'; phase: string;
+  version?: number; goal?: string; intent?: string; model?: string;
+  used?: number; budget?: number; repo?: string; branch?: string; base?: string;
+  commit?: string; reason?: string; evidence?: string; currentResearch?: string;
+}
+export interface FactoryTimelineEntry {
+  at: string; stage: string; action: string; summary: string; member?: 'A' | 'B'; unit?: string;
+}
+export interface FactorySnapshot {
+  protocolVersion: number; available: boolean; active: boolean; rootDir?: string;
+  lastTaskId?: string; task?: FactoryTaskSnapshot; recentTimeline?: FactoryTimelineEntry[];
+}
+export function queryFactorySnapshot(events: EventBusLike): FactorySnapshot {
+  const snapshot: FactorySnapshot = { protocolVersion: PROTOCOL_VERSION, available: false, active: false };
+  events.emit(PI_EVENTS.FACTORY_SNAPSHOT, snapshot);
+  return snapshot;
 }
 
 export type Tier = 'low' | 'medium' | 'high';
