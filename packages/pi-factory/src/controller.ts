@@ -42,6 +42,7 @@ import { measure } from './verification.ts';
 import type { ProgressEvent } from './progress.ts';
 import { investigate, type Inquiry } from './research.ts';
 import { directorMinimum, runResearch, type DirectorState } from './director.ts';
+import { recoverTeam } from './assignments.ts';
 import type { Assignment, Crew } from './experts.ts';
 import { consult, panelMinimum, type Panel, type PanelHost, type PanelResult } from './experts.ts';
 import { proposal, trial } from './experiment.ts';
@@ -139,7 +140,10 @@ export function reusable(p: Pending, scope: Scope, panel?: Panel): Pending {
   const same =
     isDeepStrictEqual(scope, p.scope ?? p.evidence?.scope ?? p.experts?.scope) &&
     isDeepStrictEqual(panel, p.experts?.panel);
-  if (same) return p;
+  if (same) {
+    if (p.director?.team) recoverTeam(p.director.team);
+    return p;
+  }
   const paths = p.evidence?.paths.filter((path) => permitted(scope, path));
   return {
     goal: p.goal,
@@ -300,6 +304,12 @@ export class Factory {
       (t.evidence ? `\n证据：${t.evidence}` : '')
     );
   }
+  researchProgress(summary: string, job?: Assignment) {
+    this.emit('research', 'read', summary, job ? {
+      assignment: { taskId: job.taskId, attempt: job.attempt, model: job.model, status: job.status,
+        used: job.used, maxRequests: job.maxRequests },
+    } : {});
+  }
   charge(role: string, member?: 'A' | 'B', attempt?: string, job?: Assignment) {
     this.signal.throwIfAborted();
     const t = this.task;
@@ -313,6 +323,7 @@ export class Factory {
       attempt: job ? String(job.attempt) : attempt });
     t.used++;
     this.save();
+    if (job) this.researchProgress(`${job.taskId}#${job.attempt} · ${model} · ${job.used}/${job.maxRequests}`, job);
   }
   ask: Ask = async (role, prompt) => {
     const stage =
@@ -399,7 +410,7 @@ export class Factory {
           charge: job => this.charge(job.mode, undefined, undefined, job) },
         remaining: () => t.budget - t.used,
         save: () => this.save(),
-        event: summary => this.emit('research', 'read', summary),
+        event: (summary, job) => this.researchProgress(summary, job),
       });
       const { audit } = study;
       const reason = audit.questions.length ? '需要明确业务选择'

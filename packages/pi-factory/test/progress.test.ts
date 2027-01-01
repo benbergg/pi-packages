@@ -468,6 +468,25 @@ test('真实入口加载无 intent 旧任务，7/10 只发综合与反查', { ti
   assert.equal(x.disk().used, 9);
   assert.equal(x.disk().phase, '研究完成');
 });
+test('动态面板按任务、尝试和实际模型展示，忽略改派前的迟到回报', t => {
+  const x = setup(t);
+  const view = monitor(x.pi, x.ctx, x.root, 'task');
+  t.after(() => view.close());
+  const emit = (taskId: string, attempt: number, model: string, status: 'reported' | 'running') =>
+    view.emit({ at: 'now', stage: 'research', action: 'read', summary: taskId,
+      assignment: { taskId, attempt, model, status, used: 1, maxRequests: 3 } });
+  emit('T1', 1, 'test/a', 'running');
+  emit('T2', 1, 'test/b', 'running');
+  emit('T3', 1, 'test/a', 'reported');
+  emit('T1', 2, 'test/b', 'running');
+  emit('T1', 1, 'test/a', 'reported');
+  const rows = x.widgets.at(-1)!.join('\n');
+  assert.match(rows, /T1#2 · 调查中 · test\/b · 1\/3/);
+  assert.match(rows, /T2#1 · 调查中/);
+  assert.match(rows, /T3#1 · 待验收/);
+  assert.doesNotMatch(rows, /T1#1/);
+});
+
 test('乱序回报按成员及轮次显示，迟到结果不替换当前轮次', (t) => {
   const x = setup(t);
   writeFileSync(join(x.root, 'report.json'), JSON.stringify(x.opinion));

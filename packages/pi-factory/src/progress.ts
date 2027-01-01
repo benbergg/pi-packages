@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Text, truncateToWidth } from '@earendil-works/pi-tui';
 import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
-import type { Opinion } from './experts.ts';
+import type { Assignment, Opinion } from './experts.ts';
 import type { ResearchFile } from './controller.ts';
 import { stripVTControlCharacters } from 'node:util';
 
@@ -42,6 +42,7 @@ export interface ProgressEvent {
   unit?: string;
   attempt?: string;
   member?: 'A' | 'B';
+  assignment?: Pick<Assignment, 'taskId' | 'attempt' | 'model' | 'status' | 'used' | 'maxRequests'>;
   artifact?: string;
 }
 const entry = 'factory-milestone';
@@ -110,11 +111,16 @@ export function monitor(pi: ExtensionAPI, ctx: ExtensionCommandContext, dir: str
     started = 0,
     current: ProgressEvent | undefined;
   const members = new Map<string, string>();
+  const assignments = new Map<string, NonNullable<ProgressEvent['assignment']>>();
   const opinions = new Map<string, string>();
   const seen = new Set<string>();
   const render = () => {
     const rows = [`Factory · ${status}`];
     if (last) rows.push('✓ ' + last);
+    const labels = { queued: '排队', running: '调查中', reported: '待验收', accepted: '已验收',
+      rejected: '已退回', interrupted: '中断', cancelled: '已撤销', blocked: '受阻' };
+    for (const job of assignments.values())
+      rows.push(`${job.taskId}#${job.attempt} · ${labels[job.status]} · ${job.model} · ${job.used}/${job.maxRequests}`);
     if (current) {
       const elapsed = started ? ` · ${Math.floor((Date.now() - started) / 1000)}s` : '';
       if (current.member) {
@@ -143,6 +149,11 @@ export function monitor(pi: ExtensionAPI, ctx: ExtensionCommandContext, dir: str
   }, 1000);
   const note = (text: string) => pi.appendEntry(entry, `${id} · ${text}`);
   function emit(e: ProgressEvent) {
+    if (e.assignment) {
+      const prev = assignments.get(e.assignment.taskId);
+      if (prev && prev.attempt > e.assignment.attempt) return;
+      assignments.set(e.assignment.taskId, e.assignment);
+    }
     if (e.member) {
       const key = e.attempt + ':' + e.stage;
       if (key !== current?.attempt + ':' + current?.stage) {

@@ -7,6 +7,8 @@ import { openResearchTeam } from '../../pi-swarm/src/research-team.ts';
 import { runAssignment, scopeAlignment, type Assignment, type Crew } from '../src/experts.ts';
 import { fullScope, git, head } from '../src/git.ts';
 import { runResearch, type DirectorState } from '../src/director.ts';
+import { reservations } from '../src/assignments.ts';
+import { setImmediate } from 'node:timers/promises';
 
 const shared = { read: ['src'], send: ['src'] };
 const read = { kind: 'inspect', actions: [{ kind: 'read', paths: ['src/a.ts'] }] };
@@ -35,6 +37,143 @@ function setup(t: TestContext, replies: object[]) {
     signal: control.signal, handoff: [], remaining: () => 5 - job.used, charge() {} };
   return { input, prompts, control, job, crew };
 }
+
+const targets = ['规划'];
+const finish = { kind: 'finish', targets, ruledOut: [], mapping: [], invariants: [],
+  coverage: [{ target: '规划', status: 'limited', finding: '缺失', evidence: report.evidence }],
+  result: { kind: 'research', summary: '需补证', candidates: [], missingEvidence: ['缺失'], nextActions: ['查证'] } };
+const clean = { omissions: [], questions: [], evidenceRequests: [] };
+const delegate = (...actions: object[]) => ({ kind: 'delegate', targets, actions });
+const accept = (taskId: string) => ({ kind: 'accept', taskId, attempt: 1, handoff: `核实${taskId}` });
+const assign = (question: string, maxRequests = 2) => ({ kind: 'assign', job: {
+  mode: 'investigate', model: 'test/b', question, inputs: [], acceptance: '原文', maxRequests } });
+function research(t: TestContext, budget: number) {
+  const x = setup(t, []);
+  const jobs: Assignment[] = [];
+  const state: DirectorState = { paths: ['src/a.ts'], team: { required: false, distinct: false, jobs, shared: ['.'] } };
+  const ledger: string[] = [];
+  const run = (decide: (prompt: string) => Promise<object>) => runResearch({ ...x.input,
+    state, goal: '规划', event() {}, save() {}, remaining: () => budget - ledger.length,
+    ask: async (role, prompt) => { ledger.push(role); return JSON.stringify(await decide(prompt)); },
+    host: { ...x.crew, primary: 'test/a', signal: x.control.signal, runId: 'test', charge: job => { ledger.push(job.taskId); } } });
+  return { ...x, state, jobs, ledger, run };
+}
+
+test('三项并发乱序回报：主控决定期间新增两份报告，旧候选不发布，批量验收后才核验', async t => {
+  const x = research(t, 14);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  x.crew.send = async (job, _, _signal, charge) => {
+    charge();
+    if (job.used === 1) return JSON.stringify(read);
+    if (job.taskId !== 'T2') await gate;
+    return JSON.stringify(report);
+  };
+  let turn = 0, deciding = false;
+  await x.run(async prompt => {
+    assert.equal(deciding, false);
+    deciding = true;
+    try {
+      switch (++turn) {
+        case 1: return delegate(assign('A'), assign('B'), assign('C'));
+        case 2:
+          assert.deepEqual(x.jobs.map(j => j.status), ['running', 'reported', 'running']);
+          release(); await setImmediate();
+          return finish;
+        case 3:
+          assert.equal(x.state.candidate, undefined);
+          assert.equal(prompt.match(/"status":"reported"/g)?.length, 3);
+          return delegate(accept('T1'), accept('T2'), accept('T3'));
+        case 4: return finish;
+        case 5: return clean;
+        default: throw new Error('意外轮询');
+      }
+    } finally { deciding = false; }
+  });
+  assert.equal(x.ledger.length, 11);
+  assert.equal(x.ledger.filter(r => r === 'challenge').length, 1);
+});
+
+test('14/20 只能派一个两次请求的成员；无余量不挪用验收与终审', async t => {
+  const x = research(t, 6);
+  x.crew.send = async (job, _, _signal, charge) => { charge(); return JSON.stringify(job.used === 1 ? read : report); };
+  const replies = [delegate(assign('A'), assign('B')), delegate(accept('T1')), finish, clean];
+  await x.run(async () => replies.shift()!);
+  assert.deepEqual(x.ledger, ['design', 'T1', 'T1', 'design', 'design', 'challenge']);
+  assert.equal(x.jobs.length, 1);
+});
+
+test('重启时 A 待验收，B 排队；只在 A 通过后启动 B，拒绝则取消 B', async t => {
+  for (const pass of [true, false]) {
+    const x = research(t, 6);
+    x.jobs.push({ ...x.job, status: 'reported', report }, { ...x.job, taskId: 'T2', status: 'queued', dependsOn: [{ taskId: 'T1', attempt: 1 }] });
+    x.crew.send = async (job, prompt, _signal, charge) => {
+      assert.match(prompt, /核实T1/);
+      charge(); return JSON.stringify(job.used === 1 ? read : report);
+    };
+    const replies = pass ? [delegate(accept('T1')), delegate(accept('T2')), finish, clean] :
+      [delegate({ kind: 'reject', taskId: 'T1', attempt: 1, reason: '部分成立' }), finish, clean];
+    await x.run(async () => replies.shift()!);
+    assert.equal(x.ledger.includes('T1'), false);
+    assert.equal(x.ledger.filter(r => r === 'T2').length, pass ? 2 : 0);
+    assert.equal(x.jobs[1].status, pass ? 'accepted' : 'cancelled');
+  }
+});
+
+test('余三次拒绝并要求补派：先保存反例和证伪台账，不消费收尾额度', async t => {
+  const x = research(t, 3);
+  x.jobs.push({ ...x.job, status: 'reported', report });
+  const ruledOut = [{ route: '原方向', reason: '反例成立', evidence: report.evidence }];
+  const reject = { kind: 'reject', taskId: 'T1', attempt: 1, reason: '补证前不能采纳' };
+  const retry = assign('补证');
+  await assert.rejects(x.run(async () => ({ ...delegate(reject, { ...retry, job: { ...retry.job, retry: 'T1' } }), ruledOut })), /额度不足/);
+  assert.deepEqual(x.ledger, ['design']);
+  assert.deepEqual(x.state.ruledOut, ruledOut);
+  assert.equal(x.jobs[0].reason, reject.reason);
+  assert.equal(x.jobs.length, 1);
+  assert.equal(x.state.candidate, undefined);
+});
+
+test('同批派工在验收前不发送依赖任务，验收后只传已核实交接', async t => {
+  const x = research(t, 9);
+  x.crew.send = async (job, prompt, _signal, charge) => {
+    if (job.taskId === 'T2') {
+      assert.equal(x.jobs[0].status, 'accepted');
+      assert.match(prompt, /核实T1/);
+    }
+    charge(); return JSON.stringify(job.used === 1 ? read : report);
+  };
+  const second = assign('B');
+  const replies = [delegate(assign('A'), { ...second, job: { ...second.job, dependsOn: [{ taskId: 'T1', attempt: 1 }] } }),
+    delegate(accept('T1')), delegate(accept('T2')), finish, clean];
+  await x.run(async () => replies.shift()!);
+  assert.deepEqual(x.ledger, ['design', 'T1', 'T1', 'design', 'T2', 'T2', 'design', 'design', 'challenge']);
+});
+
+test('重启不重发已扣费在途尝试，不放行依赖中断前置的任务', async t => {
+  const x = research(t, 2);
+  x.jobs.push({ ...x.job, used: 1 }, { ...x.job, taskId: 'T2', status: 'queued', dependsOn: [{ taskId: 'T1', attempt: 1 }] });
+  const replies = [finish, clean];
+  await x.run(async () => replies.shift()!);
+  assert.deepEqual(x.jobs.map(j => j.status), ['interrupted', 'cancelled']);
+  assert.deepEqual(x.ledger, ['design', 'challenge']);
+});
+
+test('撤销并行在途任务释放未用额度，迟到结果不覆盖撤销', async t => {
+  const x = research(t, 11);
+  x.crew.send = async (job, _, signal, charge) => {
+    charge();
+    if (job.taskId === 'T2') await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    return JSON.stringify(job.used === 1 ? read : report);
+  };
+  const replies = [delegate(assign('A', 3), assign('B', 4)),
+    delegate(accept('T1'), { kind: 'cancel', taskId: 'T2', attempt: 1, reason: '方向已排除' }), finish, clean];
+  await x.run(async () => replies.shift()!);
+  assert.equal(x.jobs[1].status, 'cancelled');
+  assert.equal(x.jobs[1].report, undefined);
+  assert.equal(x.jobs[1].used, 1);
+  assert.deepEqual(reservations(x.jobs), { members: 0, verdicts: 0 });
+});
 
 test('派工自由文本、交接及反向报告按来源域拦截，不发送不扣费', async t => {
   const { input, prompts, crew, job } = setup(t, []);

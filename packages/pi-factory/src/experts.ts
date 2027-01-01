@@ -23,6 +23,8 @@ export const assignment = Type.Object({
   mode: Type.Union([Type.Literal('investigate'), Type.Literal('challenge')]),
   model: text, question: text, acceptance: text, inputs: Type.Array(text),
   maxRequests: Type.Integer({ minimum: 1 }), retry: Type.Optional(text),
+  dependsOn: Type.Optional(Type.Array(Type.Object({ taskId: text, attempt: Type.Integer({ minimum: 1 }) },
+    { additionalProperties: false }), { uniqueItems: true })),
 }, { additionalProperties: false });
 const finding = Type.Object({ kind: Type.Literal('report'), conclusion: text, evidence: refs, limit: text },
   { additionalProperties: false });
@@ -31,7 +33,7 @@ const finalAnswer = Type.Union([finding, blocked]);
 const answer = Type.Union([finalAnswer, Type.Object({ kind: Type.Literal('inspect'), actions: inspections },
   { additionalProperties: false })]);
 export type Assignment = Static<typeof assignment> & ResearchKey & {
-  used: number; status: 'running' | 'reported' | 'accepted' | 'rejected' | 'blocked' | 'interrupted';
+  used: number; status: 'queued' | 'running' | 'reported' | 'accepted' | 'rejected' | 'blocked' | 'interrupted' | 'cancelled';
   report?: Static<typeof finding>; reason?: string; handoff?: string;
 };
 export type Crew = {
