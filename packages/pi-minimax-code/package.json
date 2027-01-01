@@ -1,0 +1,10 @@
+{
+  "name": "pi-minimax-code",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "scripts": { "test": "node --test" },
+  "pi": { "extensions": ["./minimax-code/index.js"] },
+  "peerDependencies": { "@earendil-works/pi-ai": "*", "@earendil-works/pi-coding-agent": "*" }
+}
