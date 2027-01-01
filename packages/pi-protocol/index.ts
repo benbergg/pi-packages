@@ -1,6 +1,7 @@
 export const PROTOCOL_VERSION = 1 as const;
 
 export const PI_EVENTS = {
+  DOMAIN_OBSERVERS: 'pi-control:domain-observers',
   FACTORY_SNAPSHOT: 'pi-factory:snapshot',
   TEAM_CONTROL: 'pi-swarm:control-hooks',
   FACTORY_TEAM: 'pi-warp:factory-team',
@@ -10,6 +11,12 @@ export const PI_EVENTS = {
   WARP_POLICY: 'pi-plan:warp-policy',
   CLOSE_ADVISORY: 'pi-plan:close-advisory',
   PLAN_SNAPSHOT: 'pi-plan:snapshot',
+  SWARM_CAPABILITIES: 'pi-swarm:capabilities',
+  SWARM_ASSIGNMENT: 'pi-swarm:assignment',
+  SWARM_DISPATCHED: 'pi-swarm:dispatched',
+  SWARM_REPORTED: 'pi-swarm:reported',
+  SWARM_ABORTED: 'pi-swarm:aborted',
+  // Legacy bus names remain until consumers have migrated to SWARM_* .
   WARP_CAPABILITIES: 'pi-warp:capabilities',
   WARP_ASSIGNMENT: 'pi-warp:assignment',
   WARP_DISPATCHED: 'pi-warp:dispatched',
@@ -304,7 +311,8 @@ export function queryWarpCapabilities(events: EventBusLike | undefined): WarpCap
     supportsAutoFallback: false,
     supportsWatchdog: false,
   };
-  events?.emit(PI_EVENTS.WARP_CAPABILITIES, caps);
+  events?.emit(PI_EVENTS.SWARM_CAPABILITIES, caps);
+  if (!caps.available) events?.emit(PI_EVENTS.WARP_CAPABILITIES, caps);
   return caps;
 }
 
@@ -312,7 +320,8 @@ export function queryWarpAssignment(events: EventBusLike | undefined): WarpAssig
   const state: WarpAssignmentState = {
     protocolVersion: PROTOCOL_VERSION,
   };
-  events?.emit(PI_EVENTS.WARP_ASSIGNMENT, state);
+  events?.emit(PI_EVENTS.SWARM_ASSIGNMENT, state);
+  if (!state.mode) events?.emit(PI_EVENTS.WARP_ASSIGNMENT, state);
   return state;
 }
 
@@ -332,3 +341,6 @@ export function queryUiPromptBridge(events: EventBusLike | undefined): UiPromptB
   events?.emit(PI_EVENTS.UI_PROMPT_BRIDGE, slot);
   return slot.bridge;
 }
+
+export * from './control.ts';
+export * from './domains.ts';

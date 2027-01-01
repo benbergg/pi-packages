@@ -12,7 +12,7 @@ import {
   resolveWorkerModelConfig,
   stopHeadlessWorker,
   workerLogPath,
-} from '../src/launcher.ts';
+} from 'pi-runtime/launcher';
 import type { Workspace } from '../src/worktrees.ts';
 
 test('resolveLaunchMode 与 resolveTabLaunchConfig 支持默认值与环境变量覆盖', t => {

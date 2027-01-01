@@ -1,7 +1,9 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { PI_EVENTS } from '../../../pi-protocol/index.ts';
+import { registerObserver } from 'pi-factory/observer';
+import { PI_EVENTS } from 'pi-protocol';
 
 export default function register(pi: ExtensionAPI) {
+  registerObserver(pi.events);
   let phase: string | undefined;
   pi.events.on(PI_EVENTS.FACTORY_SNAPSHOT, (snapshot) => {
     if (phase)

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { runSuite, checkAssertion } from '../src/suite-runner.ts';
-import { compareControlSessions } from '../src/control-client.ts';
-import { evaluateSessionDir, formatComparisonMarkdown } from '../src/eval.ts';
+import { runSuite, checkAssertion } from '../src/eval/suite-runner.ts';
+import { compareControlSessions } from '../src/core/client.ts';
+import { evaluateSessionDir, formatComparisonMarkdown } from '../src/eval/eval.ts';
 
 test('评测 v2 从完整磁盘材料归并阶段、请求、交付、成员、交互及异常', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'eval-'));

@@ -14,13 +14,13 @@ import {
   resolveLaunchMode,
   updateWorkerSurfaceStatus,
   workerLogPath,
-} from '../src/launcher.ts';
+} from 'pi-runtime/launcher';
 import {
   discoverWarpInstance,
   listCandidateInstances,
   validateInstanceAuthority,
   WARP_IPC_PROTOCOL_VERSION,
-} from '../src/warp-ipc.ts';
+} from 'pi-runtime/warp-ipc';
 import type { Workspace } from '../src/worktrees.ts';
 
 interface RecordedControlCall {

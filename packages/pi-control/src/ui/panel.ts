@@ -1,6 +1,6 @@
 import { basename } from 'node:path';
 import type { ExtensionUIContext } from '@earendil-works/pi-coding-agent';
-import type { TrackedSession, TrackedState } from './control-monitor.ts';
+import type { TrackedSession, TrackedState } from './monitor.ts';
 
 const states = {
   needs_approval: ['⚠', '待确认'],

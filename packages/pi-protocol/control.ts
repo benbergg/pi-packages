@@ -1,40 +1,73 @@
-import { createHash } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import type {
   LaunchMode,
   PlanSnapshot,
   TaskOutcomeStatus,
   TaskProgress,
   ThinkingLevel,
-  UiPromptQuestion,
+  FactorySnapshot,
+  DomainSnapshot,
   UiPromptRequest,
   WorkerUsageMetrics,
-} from '../../pi-protocol/index.ts';
-import type { WarpSurfaceHandle } from './warp-ipc.ts';
+} from './index.ts';
 
-export const CONTROL_PROTOCOL_VERSION = 1 as const;
-export const CONTROL_SESSION_PATTERN = '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$';
+export interface Worktree {
+  directory: string;
+  branch: string;
+}
+
+export type Workspace = { directory: string; mode: 'shared' } |
+  (Worktree & { mode: 'worktree'; baseSha: string });
+
+export interface WarpControlEndpoint {
+  host: string;
+  port: number;
+}
+
+export interface WarpInstanceRecord {
+  protocol_version: number;
+  instance_id: string;
+  pid: number;
+  channel: string;
+  endpoint?: WarpControlEndpoint | null;
+  credential_broker?: { socket_path: string } | null;
+}
+
+export interface WarpSurfaceHandle {
+  kind: 'pane' | 'tab';
+  instance: WarpInstanceRecord;
+  discoveryDir: string;
+  tabId?: string;
+  paneId?: string;
+}
 
 export type ControlLaunchMode = LaunchMode;
 
 export interface ControlAutoPolicy {
-  /** Automatically approve permission / confirm prompts by choosing the best matching approval option. */
   autoApprovePermissions?: boolean;
-  /** Substring or /regex/ patterns matched against prompt title to auto-respond. */
   autoApprovePatterns?: string[];
-  /** Preferred option substrings when auto-selecting an option (checked in order). */
   preferredOptionPatterns?: string[];
+  autoReadPages?: boolean;
+  remoteEditor?: boolean;
+}
+export interface PendingUiPrompt extends Omit<UiPromptRequest, 'kind'> {
+  id: string;
+  kind: UiPromptRequest['kind'] | 'select' | 'editor';
+  createdAt: number;
+  blockedKind?: string;
+  message?: string;
+  placeholder?: string;
+  prefill?: string;
+  options?: string[];
+  isPaged?: boolean;
+  localOnly?: boolean;
 }
 
-export interface PendingUiPrompt {
-  id: string;
-  kind: UiPromptRequest['kind'];
-  title: string;
-  details?: string;
-  questions?: UiPromptQuestion[];
-  createdAt: number;
+export interface UiSnapshot {
+  widgets: Record<string, string[]>;
+  statuses: Record<string, string>;
+  title?: string;
+  recentNotifications: { at: number; type: string; message: string }[];
+  lastPagedContent?: string;
 }
 
 export interface ControlSessionMeta {
@@ -55,32 +88,13 @@ export interface ControlSessionMeta {
   surface?: WarpSurfaceHandle;
   policy?: ControlAutoPolicy;
   tags?: string[];
+  domains?: Record<string, Record<string, unknown>>;
 }
-
-export type ControlTraceEventType =
-  | 'session_start'
-  | 'session_shutdown'
-  | 'command_sent'
-  | 'agent_start'
-  | 'agent_settled'
-  | 'turn_start'
-  | 'turn_end'
-  | 'tool_call'
-  | 'tool_result'
-  | 'ui_prompt_open'
-  | 'ui_prompt_resolved'
-  | 'warp_dispatched'
-  | 'warp_reported'
-  | 'warp_aborted'
-  | 'plan_stage_change'
-  | 'policy_updated'
-  | 'notify'
-  | 'error';
 
 export interface ControlTraceEvent {
   seq: number;
   at: number;
-  type: ControlTraceEventType;
+  type: string;
   data?: Record<string, unknown>;
 }
 
@@ -143,7 +157,14 @@ export interface ControlStatusResponse {
   contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null };
   pendingPrompts: PendingUiPrompt[];
   policy: ControlAutoPolicy;
-  plan: PlanSnapshot;
+  factory: FactorySnapshot;
+  uiSnapshot: UiSnapshot;
+  commandSeq?: number;
+  busy: boolean;
+  domains: Record<string, DomainSnapshot>;
+  waitMatched?: boolean;
+  tags?: string[];
+  plan?: PlanSnapshot;
   documentPaths?: Record<string, string>;
   team?: TeamControlSnapshot;
   usage: ControlUsageTotals;
@@ -186,11 +207,17 @@ export interface WorkerEvalSummary {
 }
 
 export interface ControlEvaluationReport {
-  version: 1;
+  version: 2;
+  factory?: FactoryResult;
+  tasks: FactoryResult[];
+  domains: Record<string, Record<string, unknown>>;
   sessionId: string;
   evaluatedAt: number;
   meta: Pick<ControlSessionMeta, 'cwd' | 'launchMode' | 'createdAt' | 'startedAt' | 'stoppedAt' | 'model' | 'provider' | 'thinking' | 'tags'>;
   timeline: {
+    factoryActiveMs: number;
+    domainActiveMs: Record<string, number>;
+    activeMs: number;
     wallDurationMs: number;
     agentActiveMs: number;
     uiWaitMs: number;
@@ -210,6 +237,9 @@ export interface ControlEvaluationReport {
   };
   prompts: {
     total: number;
+    pages: number;
+    cancellations: number;
+    redesigns: number;
     bySource: Record<string, number>;
     pending: number;
   };
@@ -230,49 +260,6 @@ export interface ControlEvaluationReport {
     advisoryReported?: number;
   };
   anomalies: string[];
-}
-
-export interface ControlComparisonReport {
-  evaluatedAt: number;
-  sessions: Array<{
-    sessionId: string;
-    model?: string;
-    wallDurationMs: number;
-    combinedTokens: number;
-    combinedCost: number;
-    toolCalls: number;
-    toolErrors: number;
-    workersDispatched: number;
-    workersCompleted: number;
-    workersFailed: number;
-    promptsTotal: number;
-    finalPlanStatus?: string;
-    anomalyCount: number;
-  }>;
-}
-
-export function controlRootDir(override?: string): string {
-  const dir = override?.trim()
-    || process.env.PI_WARP_CONTROL_DIR?.trim()
-    || join(homedir(), '.pi', 'agent', 'pi-warp', 'control');
-  mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-export function validateSessionId(sessionId: string): string {
-  const trimmed = sessionId.trim();
-  if (!new RegExp(CONTROL_SESSION_PATTERN).test(trimmed)) {
-    throw new Error('sessionId 限 1–48 位英文、数字、_ 或 -，且须以英文或数字开头');
-  }
-  return trimmed;
-}
-
-export function resolveControlSocketPath(sessionDir: string, sessionId: string): string {
-  const preferred = join(sessionDir, 'control.sock');
-  // macOS sun_path limit is 104 bytes; keep comfortable headroom.
-  if (Buffer.byteLength(preferred, 'utf8') <= 96) return preferred;
-  const hash = createHash('sha256').update(sessionDir).digest('hex').slice(0, 12);
-  return join('/tmp', `pi-warp-ctl-${sessionId.slice(0, 12)}-${hash}.sock`);
 }
 
 export function emptyUsageTotals(): ControlUsageTotals {
@@ -299,4 +286,19 @@ export function addUsageTotals(a: ControlUsageTotals, b: Partial<ControlUsageTot
     totalTokens: a.totalTokens + (b.totalTokens ?? 0),
     cost: Number((a.cost + (b.cost ?? 0)).toFixed(6)),
   };
+}
+
+export interface FactoryResult {
+  taskId: string;
+  finalPhase: string;
+  used?: number;
+  budget?: number;
+  utilization?: number;
+  branch?: string;
+  commit?: string;
+  evidence?: string;
+  experts: Record<string, string>;
+  stageMs: Record<string, number>;
+  probe?: unknown;
+  vortex?: unknown;
 }

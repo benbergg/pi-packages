@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "dependencies": { "pi-runtime": "0.1.0", "pi-protocol": "0.1.0" },
   "keywords": ["pi-package"],
   "bin": { "pi-ctl": "./bin/pi-ctl.ts" },
   "pi": { "extensions": ["./index.ts"], "skills": ["./skills"] },

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openResearchTeam } from '../../pi-swarm/src/research-team.ts';
+import { openResearchTeam } from 'pi-swarm/in-memory-teams';
 import { runAssignment, scopeAlignment, type Assignment, type Crew } from '../src/experts.ts';
 import { fullScope, git, head } from '../src/git.ts';
 import { runResearch, type DirectorState } from '../src/director.ts';

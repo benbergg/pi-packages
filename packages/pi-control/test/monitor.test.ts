@@ -12,12 +12,12 @@ import type {
   ExtensionContext,
   RegisteredCommand,
 } from '@earendil-works/pi-coding-agent';
-import { registerControlServer } from '../src/control-server.ts';
-import { registerControlCommands } from '../src/control-commands.ts';
-import { registerControlMonitor } from '../src/control-monitor.ts';
-import { toolAction } from '../src/control-tool.ts';
-import * as c from '../src/control-client.ts';
-import { queryUiPromptBridge } from '../../pi-protocol/index.ts';
+import { registerControlServer } from '../src/core/server.ts';
+import { registerControlCommands } from '../src/ui/commands.ts';
+import { registerControlMonitor } from '../src/ui/monitor.ts';
+import { toolAction } from '../src/tool/control-tool.ts';
+import * as c from '../src/core/client.ts';
+import { queryUiPromptBridge } from 'pi-protocol';
 
 async function until(check: () => boolean) {
   for (let i = 0; i < 300; i++) {

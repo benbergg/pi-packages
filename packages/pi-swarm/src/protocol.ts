@@ -1,9 +1,9 @@
 import { once } from 'node:events';
 import type { Decision, TaskContext } from './delegation.ts';
 import { rmdirSync } from 'node:fs';
-import { createServer, request } from 'node:http';
-import { join } from 'node:path';
-import type { ReviewVerdict, TaskOutcomeStatus, TaskProgress, WorkerUsageMetrics, WorkerWriteScope } from '../../pi-protocol/index.ts';
+import { createServer } from 'node:http';
+import { resolveSocketPath, udsRequest, readBody } from 'pi-runtime/uds';
+import type { ReviewVerdict, TaskOutcomeStatus, TaskProgress, WorkerUsageMetrics, WorkerWriteScope } from 'pi-protocol';
 import { progressLabels } from './team-view.ts';
 import type { Workspace } from './worktrees.ts';
 
@@ -11,7 +11,7 @@ export const memberPattern = '^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,31}$';
 
 export function address(room: string, name: string): string {
   if (!new RegExp(memberPattern).test(name)) throw new Error('成员名限 1–32 位英文、数字、_ 或 -，不能以 - 开头');
-  return join(room, `${name}.sock`);
+  return resolveSocketPath(room, name, 'pi-team');
 }
 
 export type Job = TaskContext & {
@@ -117,28 +117,6 @@ export function recent({ at, event }: Activity): string {
 }
 
 // 按派工顺序取最新记录，迟到的旧回报不能复活已解除的等待关系。
-export function waitCycles(history: Iterable<RecordItem>): string[][] {
-  const edges = new Map<string, string>();
-  for (const item of history) {
-    const progress = item.report?.progress;
-    if (progress?.state === 'blocked' && progress.dependsOn) edges.set(item.name, progress.dependsOn);
-    else edges.delete(item.name);
-  }
-  const cycles: string[][] = [];
-  const visited = new Set<string>();
-  for (const start of edges.keys()) {
-    const path = new Map<string, number>();
-    let name: string | undefined = start;
-    while (name && !visited.has(name)) {
-      path.set(name, path.size);
-      visited.add(name);
-      name = edges.get(name);
-    }
-    if (name && path.has(name)) cycles.push([...path.keys()].slice(path.get(name)));
-  }
-  return cycles;
-}
-
 export function cycleWarning(cycle: string[]): string {
   return `⚠ 成员自报循环等待：${[...cycle, cycle[0]].join(' → ')}。请核对阻塞原因，先协调能解除依赖的一方。`;
 }
@@ -161,16 +139,9 @@ export class Refused extends Error {}
 
 export async function contact(room: string, to: string, message?: string, path = '/'): Promise<string> {
   const socketPath = address(room, to);
-  return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path, method: message === undefined ? 'GET' : 'POST', agent: false }, res => {
-      let text = '';
-      res.setEncoding('utf8').on('data', chunk => { text += chunk; });
-      res.on('end', () => res.statusCode === 200 ? resolve(text) : reject(new Refused(text)));
-      res.on('error', reject);
-    });
-    req.on('error', reject);
-    req.setTimeout(3000, () => req.destroy(new Error(`${to} 未响应`)));
-    req.end(message);
+  return udsRequest<string>(socketPath, {
+    method: message === undefined ? 'GET' : 'POST', path, timeoutMs: 3000,
+    timeoutMessage: `${to} 未响应`, raw: { message, refused: text => new Refused(text) },
   });
 }
 
@@ -182,9 +153,7 @@ export async function listen(room: string, name: string, idle: () => boolean, re
         if (req.url === '/info' && protocol) return res.end(JSON.stringify({ version: 2, name, ...protocol.info() }));
         return res.end(idle() ? 'idle' : 'busy');
       }
-      let text = '';
-      req.setEncoding('utf8');
-      for await (const chunk of req) text += chunk;
+      const text = await readBody(req);
       if (req.url === '/') {
         const status = idle() ? 'submitted' : 'followUp';
         receive(text);

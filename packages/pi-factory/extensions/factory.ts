@@ -25,7 +25,7 @@ import { metric } from '../src/vortex.ts';
 import { authorize, locate, identity, prefixes } from '../src/routing.ts';
 import { monitor, registerProgress, historyText, studyText, readTimeline } from '../src/progress.ts';
 import { request, supported } from '../src/session.ts';
-import { PI_EVENTS, type FactorySnapshot, queryFactoryTeam, queryModels, queryResearchTeam } from '../../pi-protocol/index.ts';
+import { PI_EVENTS, type FactorySnapshot, queryFactoryTeam, queryModels, queryResearchTeam } from 'pi-protocol';
 
 export function summary(f: Factory, rev: Revision) {
   const { site, budget, used, model } = f.task;
@@ -337,12 +337,15 @@ async function groupPermission(
   }
 }
 
+import { registerObserver } from '../src/observer.ts';
+
 export default function factory(pi: ExtensionAPI) {
   registerFactory(pi, join(getAgentDir(), 'pi-factory'), request);
 }
 
 export function registerFactory(pi: ExtensionAPI, root: string, send: typeof request) {
   registerProgress(pi);
+  registerObserver(pi.events);
   let active: { stop: AbortController; done: Promise<void> } | undefined;
   let lastId: string | undefined;
   pi.events?.on?.(PI_EVENTS.FACTORY_SNAPSHOT, data => {

@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
+  "exports": { ".": "./extensions/factory.ts", "./observer": "./src/observer.ts" },
+  "optionalDependencies": { "pi-wiki": "0.1.0" },
+  "dependencies": { "pi-protocol": "0.1.0" },
   "keywords": [
     "pi-package"
   ],

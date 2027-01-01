@@ -29,4 +29,4 @@ pi-ctl stop review01 --close-surface --json
 {"cases":[{"name":"review-only","fixture":"./fixtures/repo","command":"/factory 研究测试仓","timeoutMs":60000,"rules":[{"match":"^Factory ·","select":"暂缓"}],"assertions":["finalPhase === '待选仓'","prompts.bySource.remote >= 1","anomalies.length === 0"]}]}
 ```
 
-`pi-ctl compare RUN_A RUN_B` 输出 Markdown，`--json` 输出同一批指标。区分真实模型请求与 fixture；未执行验证不等于通过。旧 `pi-warp-ctl` 会话继续使用原工具。
+`pi-ctl compare RUN_A RUN_B` 输出 Markdown，`--json` 输出同一批指标。区分真实模型请求与 fixture；未执行验证不等于通过。旧 `pi-warp-ctl` 已退役，请使用 `pi-ctl start` 新建会话。可重复传 `--tag`，通过 `wait --until plan-status:review` 等待规划阶段。

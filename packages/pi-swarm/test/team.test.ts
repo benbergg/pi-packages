@@ -3,8 +3,9 @@ import { existsSync, mkdtempSync } from 'node:fs';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { PI_EVENTS, type WarpPolicySnapshot, type WarpReportedEvent } from '../../pi-protocol/index.ts';
-import { contact, listen, registerTeam, type MemberStatus } from '../src/team.ts';
+import { PI_EVENTS, type WarpPolicySnapshot, type WarpReportedEvent } from 'pi-protocol';
+import { contact, listen, type MemberStatus } from '../src/protocol.ts';
+import { registerTeam } from '../src/tools.ts';
 import { fixture } from './fixture.ts';
 
 function testPi() {

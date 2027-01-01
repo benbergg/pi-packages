@@ -5,10 +5,11 @@ import { mkdtempSync, readFileSync, rmSync, statSync, mkdirSync, writeFileSync }
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { ExtensionContext, ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { PI_EVENTS } from '../../pi-protocol/index.ts';
-import { registerControlServer } from '../src/control-server.ts';
-import { toolAction } from '../src/control-tool.ts';
-import * as ctl from '../src/control-client.ts';
+import { registerObserver } from 'pi-factory/observer';
+import { PI_EVENTS, type DomainObserverRegistrySlot } from 'pi-protocol';
+import { registerControlServer } from '../src/core/server.ts';
+import { toolAction } from '../src/tool/control-tool.ts';
+import * as ctl from '../src/core/client.ts';
 test('Unix Socket 全链路：聚合忙碌、里程碑、配置、原生工具响应与离线评测', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'control-e2e-')),
     id = 'controlled',
@@ -27,6 +28,19 @@ test('Unix Socket 全链路：聚合忙碌、里程碑、配置、原生工具�
     thinking = 'low',
     model = { provider: 'local', id: 'one' };
   const input: string[] = [];
+  registerObserver(events);
+  const document = join(root, 'design.md');
+  writeFileSync(document, 'plan');
+  events.on(PI_EVENTS.PLAN_SNAPSHOT, snapshot => Object.assign(snapshot, {
+    active: true, plan: { id: 'p1', status: 'review', goal: 'test', documents: { design: document } },
+  }));
+  events.on(PI_EVENTS.DOMAIN_OBSERVERS, (slot: DomainObserverRegistrySlot) => slot.register({
+    domain: 'sample',
+    observe: () => ({ snapshot: { domain: 'sample', available: true, active: false, phase: 'ready' } }),
+    matchWait: (condition, snapshot) => condition === 'sample-ready' ? snapshot.phase === 'ready' : undefined,
+    collectMeta: () => ({ count: 2 }),
+    evaluate: meta => ({ result: { count: meta.count }, activeMs: 12, anomalies: ['sample warning'] }),
+  }));
   events.on(PI_EVENTS.FACTORY_SNAPSHOT, (s) =>
     Object.assign(s, {
       available: true,
@@ -135,10 +149,22 @@ test('Unix Socket 全链路：聚合忙碌、里程碑、配置、原生工具�
   assert.ok(
     (await ctl.getControlEvents(id, { since: chunk.lastSeq }, o)).events.every((e) => e.seq > chunk.lastSeq),
   );
+  const plan = await ctl.waitForControl(id, { ...o, until: 'plan-status:review' });
+  assert.equal(plan.status.domains.plan.phase, 'review');
+  assert.equal(plan.status.plan?.plan?.id, 'p1');
+  assert.equal((await ctl.waitForControl(id, { ...o, until: 'sample-ready' })).reason, 'sample-ready');
+  await assert.rejects(ctl.waitForControl(id, { ...o, until: 'unknown' }), /未知等待条件/);
+  const live = (await ctl.evalControlSession(id, o)).report;
+  assert.equal(live.domains.sample.count, 2);
+  assert.equal(live.timeline.domainActiveMs.sample, 12);
+  assert.ok(live.anomalies.includes('sample warning'));
+  assert.equal((await ctl.getControlEvents(id, { types: ['plan_stage_change'] }, o)).events.length, 1);
   await server.stop();
   assert.deepEqual(ctl.loadSessionMeta(id, root).factoryTaskIds, [taskId]);
   const { report, savedPath } = await ctl.evalControlSession(id, { ...o, save: true });
   assert.equal(report.version, 2);
+  assert.equal(report.plan?.finalStatus, 'review');
+  assert.equal(report.plan?.documents[0].bytes, 4);
   assert.equal(report.factory?.finalPhase, '待决策');
   assert.equal(report.prompts.bySource.remote, 1);
   assert.equal(JSON.parse(readFileSync(savedPath!, 'utf8')).factory.utilization, 0.25);

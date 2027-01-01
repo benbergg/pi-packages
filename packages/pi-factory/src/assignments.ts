@@ -1,5 +1,5 @@
 import { Type, type Static } from 'typebox';
-import type { ResearchKey } from '../../pi-protocol/index.ts';
+import type { ResearchKey } from 'pi-protocol';
 import { assignment, runAssignment, scopeAlignment, type Assignment, type Crew } from './experts.ts';
 import type { baselineReader } from './research.ts';
 import type { Scope } from './git.ts';

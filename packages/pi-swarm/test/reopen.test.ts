@@ -5,7 +5,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
 import register from '../index.ts';
-import { listManagedTabConfigs, tabConfigsDir } from '../src/install.ts';
+import { listManagedTabConfigs, tabConfigsDir } from 'pi-runtime/install';
 import { fixture, git } from './fixture.ts';
 
 function setup(t: TestContext) {
@@ -23,7 +23,7 @@ function setup(t: TestContext) {
     registerTool() {},
     registerMessageRenderer() {},
     registerCommand(name, spec) {
-      if (name === 'warp-team' || name === 'warp-ctl') return;
+      if (name === 'warp-team') return;
       assert.equal(name, 'warp-tab');
       command = spec;
     },

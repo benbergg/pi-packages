@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ExtensionUIContext } from '@earendil-works/pi-coding-agent';
-import { installUiProxy } from '../src/ui-proxy.ts';
+import { installUiProxy } from '../src/ui/ui-proxy.ts';
 import type { ControlAutoPolicy } from '../src/types.ts';
 function setup(policy: ControlAutoPolicy = {}) {
   let signal: AbortSignal | undefined,

@@ -1,0 +1,21 @@
+{
+  "name": "pi-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./launcher": "./src/launcher.ts",
+    "./warp-ipc": "./src/warp-ipc.ts",
+    "./templates": "./src/templates.ts",
+    "./install": "./src/install.ts",
+    "./tabconfig": "./src/tabconfig.ts",
+    "./uds": "./src/uds.ts"
+  },
+  "dependencies": {
+    "pi-protocol": "0.1.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  }
+}

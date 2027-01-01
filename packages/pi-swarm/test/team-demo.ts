@@ -1,6 +1,6 @@
 // 仅供隔离终端验收：先在空临时目录用 Node 生成会话，再用 -e 加载本文件回放。
 import { SessionManager, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { registerTeam } from '../src/team.ts';
+import { registerTeam } from '../src/tools.ts';
 
 type Captured = { customType: string; content: string; display: boolean; details: object };
 function actor(launch: Parameters<typeof registerTeam>[1], host?: ExtensionAPI) {

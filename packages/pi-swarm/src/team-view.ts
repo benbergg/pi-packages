@@ -2,18 +2,10 @@ import { stripVTControlCharacters } from 'node:util';
 import type { ExtensionAPI, Theme } from '@earendil-works/pi-coding-agent';
 import { verdict } from './delegation.ts';
 import { Text, truncateToWidth, visibleWidth, type Component } from '@earendil-works/pi-tui';
-import type { Outcome, RecordItem, MemberStatus } from './team.ts';
-
-import type { ExpertId, ExpertStage, ExpertOutcome } from '../../pi-protocol/index.ts';
-
-export function factoryProgress(task: string, member: ExpertId, stage: ExpertStage, state: ExpertOutcome | 'running', count: number) {
-  const label = { running: '进行中', completed: '已完成', failed: '失败', cancelled: '已取消' };
-  return `Factory ${task} · ${member} ${stage === 'proposal' ? '独立提案' : '交叉质疑'} · ${label[state]} · ${count}/4`;
-}
+import type { Outcome, RecordItem, MemberStatus } from './protocol.ts';
 
 export const progressLabels = { completed: '已完成', partial: '部分完成', blocked: '等待依赖', needs_help: '需要主控协助' };
-type Line = { text: string; color?: 'accent' | 'warning' | 'dim' };
-export type MemberView = { name: string; urgent: boolean; lines: Line[]; hasTask: boolean };
+export type Line = { text: string; color?: 'accent' | 'warning' | 'dim' };
 
 function short(text: string, width = 40) {
   const value = text.trimStart();
@@ -36,36 +28,19 @@ function statusLines(prefix: string, state: ReturnType<typeof outcome>): Line[] 
   return lines;
 }
 
-export function memberView(name: string, state: MemberStatus['state'], mode: RecordItem['workspace']['mode'] | undefined,
-  items: RecordItem[], recent: (activity: RecordItem['activity']) => string): MemberView {
-  const location = mode ? (mode === 'shared' ? ' · 共享' : ' · 独立') : '';
+export function memberView(item: RecordItem, state: MemberStatus['state'], activity: string): Line[] {
+  const location = item.workspace.mode === 'shared' ? '共享' : '独立';
   const connection = { idle: '空闲', busy: '忙碌', offline: '离线' }[state];
-  const title = `${name}${name === 'main' ? ' 主控' : ''} · ${connection}${location}`;
-  const lines: Line[] = [];
-  if (!items.length) lines.push({ text: `${title} · 无任务记录`, color: 'dim' });
-  if (items.length > 1) lines.push({ text: title, color: 'accent' });
-  let urgent = false;
-  for (const item of items) {
-    const label = item.delivery === 'submitted' ? '已投递未回报' : item.delivery;
-    const status = item.report ? outcome(item.report) : {
-      label: label + (state === 'offline' ? ' · 结果未知' : ''), urgent: state === 'offline' || item.delivery === '投递不确定',
-    };
-    const decision = verdict(item);
-    if (decision) status.label += ` · ${decision}`;
-    urgent = status.urgent;
-    const prefix = items.length === 1 ? `${title} · ` : item === items.at(-1) ? '  最近派工 · ' : '  此前记录 · ';
-    lines.push(...statusLines(prefix, status), { text: `  ${short(item.task)} · ${recent(item.activity)}`, color: 'dim' });
-  }
-  return { name, lines, urgent, hasTask: items.length > 0 };
-}
-
-export function overview(members: MemberView[], warnings: string[]): Line[] {
-  const ordered = [...members].sort((a, b) => Number(b.urgent) - Number(a.urgent));
-  const lines: Line[] = warnings.map(text => ({ text, color: 'warning' }));
-  lines.push({ text: '团队进度 · 本次查询', color: 'accent' }, ...ordered.flatMap(m => m.lines));
-  const first = ordered.find(m => m.hasTask);
-  if (first) lines.push({ text: `/warp-team list ${first.name}  查看完整历史`, color: 'dim' });
-  return lines;
+  const label = item.delivery === 'submitted' ? '已投递未回报' : item.delivery;
+  const status = item.report ? outcome(item.report) : {
+    label: label + (state === 'offline' ? ' · 结果未知' : ''), urgent: state === 'offline' || item.delivery === '投递不确定',
+  };
+  const decision = verdict(item);
+  if (decision) status.label += ` · ${decision}`;
+  return [
+    ...statusLines(`${item.name} · ${connection} · ${location} · `, status),
+    { text: `  ${short(item.task)} · ${activity}`, color: 'dim' },
+  ];
 }
 
 export function format(lines: Line[], theme?: Theme) {
@@ -85,13 +60,11 @@ export function formatElapsed(ms: number): string {
 
 export type LiveMemberEntry = {
   name: string;
-  phase: 'starting' | 'running' | 'done' | 'error' | 'aborted' | 'idle';
+  phase: 'starting' | 'running';
   launchMode?: 'tab' | 'headless' | 'split';
   model?: string;
   startedAt: number;
-  finishedAt?: number;
   activityEvent?: string;
-  task?: string;
 };
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
@@ -100,10 +73,6 @@ function sortLiveEntries(entries: LiveMemberEntry[]): LiveMemberEntry[] {
   const rank: Record<LiveMemberEntry['phase'], number> = {
     starting: 0,
     running: 1,
-    error: 2,
-    aborted: 3,
-    done: 4,
-    idle: 5,
   };
   return [...entries].sort((a, b) => rank[a.phase] - rank[b.phase] || a.startedAt - b.startedAt);
 }
@@ -111,31 +80,11 @@ function sortLiveEntries(entries: LiveMemberEntry[]): LiveMemberEntry[] {
 export function liveTrackerLines(entries: LiveMemberEntry[], now = Date.now()): string[] {
   if (!entries.length) return [];
   const ordered = sortLiveEntries(entries);
-  const activeCount = ordered.filter(e => e.phase === 'starting' || e.phase === 'running').length;
-  const header = activeCount > 0
-    ? `Warp 成员 · 运行中 ${activeCount}/${ordered.length}`
-    : `Warp 成员 · 共 ${ordered.length} 名（空闲/已回报）`;
-  const icon: Record<LiveMemberEntry['phase'], string> = {
-    starting: '◐',
-    running: '●',
-    done: '✓',
-    error: '✗',
-    aborted: '⊘',
-    idle: '○',
-  };
-  const label: Record<LiveMemberEntry['phase'], string> = {
-    starting: '启动中',
-    running: '运行中',
-    done: '已回报',
-    error: '失败',
-    aborted: '已中止',
-    idle: '空闲',
-  };
-  const lines = [header];
+  const icon = { starting: '◐', running: '●' };
+  const label = { starting: '启动中', running: '运行中' };
+  const lines = [`Warp 成员 · 运行中 ${ordered.length}`];
   for (const entry of ordered) {
-    const end = entry.phase === 'starting' || entry.phase === 'running' ? now : (entry.finishedAt ?? now);
-    const elapsed = formatElapsed(end - entry.startedAt);
-    const timeLabel = entry.phase === 'starting' || entry.phase === 'running' ? `已运行 ${elapsed}` : `用时 ${elapsed}`;
+    const timeLabel = `已运行 ${formatElapsed(now - entry.startedAt)}`;
     const tags = [entry.launchMode, entry.model].filter(Boolean).join(' · ');
     const tagPart = tags ? ` [${tags}]` : '';
     const detail = entry.activityEvent ? ` · ${short(entry.activityEvent, 28)}` : '';
@@ -152,8 +101,7 @@ export function renderLiveTrackerBox(
 ): string[] {
   if (!entries.length || width <= 0) return [];
   const ordered = sortLiveEntries(entries);
-  const activeCount = ordered.filter(e => e.phase === 'starting' || e.phase === 'running').length;
-  const hasError = ordered.some(e => e.phase === 'error');
+
   const fg = (color: Parameters<Theme['fg']>[0], value: string) => (theme ? theme.fg(color, value) : value);
   const bold = (value: string) => (theme ? theme.bold(value) : value);
 
@@ -161,61 +109,34 @@ export function renderLiveTrackerBox(
     return liveTrackerLines(ordered, now).map(line => truncateToWidth(line, width, '…'));
   }
 
-  const borderColor = activeCount > 0 ? 'borderAccent' : hasError ? 'warning' : 'border';
+  const borderColor = 'borderAccent';
   const spinner = SPINNER_FRAMES[Math.floor(Math.max(0, now) / 1000) % SPINNER_FRAMES.length];
   const innerWidth = width - 2; // inside ╭ ... ╮ / │ ... │
   const contentWidth = Math.max(1, innerWidth - 2); // 1-space padding on each side
 
-  const titleText = activeCount > 0
-    ? `${bold(fg('accent', '✦ Warp 子代理'))}${fg('muted', ' · ')}${bold(fg('accent', `运行中 ${activeCount}/${ordered.length}`))}`
-    : `${bold(fg('muted', '✦ Warp 子代理'))}${fg('dim', ` · 共 ${ordered.length} 名（空闲/已回报）`)}`;
+  const titleText = `${bold(fg('accent', '✦ Warp 子代理'))}${fg('muted', ' · ')}${bold(fg('accent', `运行中 ${ordered.length}`))}`;
   const fittedTitle = truncateToWidth(titleText, Math.max(1, innerWidth - 3), '…');
   const topFill = Math.max(0, innerWidth - 2 - visibleWidth(fittedTitle) - 1);
   const topBorder = `${fg(borderColor, '╭─')} ${fittedTitle} ${fg(borderColor, `${'─'.repeat(topFill)}╮`)}`;
   const bottomBorder = fg(borderColor, `╰${'─'.repeat(innerWidth)}╯`);
 
   const nameColWidth = Math.min(16, Math.max(...ordered.map(e => visibleWidth(e.name))));
-  const phaseLabel: Record<LiveMemberEntry['phase'], string> = {
-    starting: '启动中',
-    running: '运行中',
-    done: '已回报',
-    error: '失败',
-    aborted: '已中止',
-    idle: '空闲',
-  };
-  const phaseColor: Record<LiveMemberEntry['phase'], Parameters<Theme['fg']>[0]> = {
-    starting: 'warning',
-    running: 'accent',
-    done: 'success',
-    error: 'error',
-    aborted: 'warning',
-    idle: 'dim',
-  };
-  const phaseIcon: Record<LiveMemberEntry['phase'], string> = {
-    starting: spinner,
-    running: spinner,
-    done: '✓',
-    error: '✗',
-    aborted: '⊘',
-    idle: '○',
-  };
+  const phaseLabel = { starting: '启动中', running: '运行中' };
+  const phaseColor = { starting: 'warning', running: 'accent' } as const;
 
   const sep = fg('dim', ' · ');
   const leftEdge = fg(borderColor, '│');
   const rightEdge = fg(borderColor, '│');
 
   const bodyLines = ordered.map(entry => {
-    const isActive = entry.phase === 'starting' || entry.phase === 'running';
-    const end = isActive ? now : (entry.finishedAt ?? now);
-    const elapsed = formatElapsed(end - entry.startedAt);
-    const timeLabel = isActive ? `已运行 ${elapsed}` : `用时 ${elapsed}`;
+    const timeLabel = `已运行 ${formatElapsed(now - entry.startedAt)}`;
     const rawName = truncateToWidth(entry.name, nameColWidth, '…');
     const paddedName = rawName + ' '.repeat(Math.max(0, nameColWidth - visibleWidth(rawName)));
 
-    const iconPart = fg(phaseColor[entry.phase], phaseIcon[entry.phase]);
-    const namePart = bold(fg(isActive ? 'accent' : 'text', paddedName));
+    const iconPart = fg(phaseColor[entry.phase], spinner);
+    const namePart = bold(fg('accent', paddedName));
     const statusPart = fg(phaseColor[entry.phase], phaseLabel[entry.phase]);
-    const timePart = fg(isActive ? 'text' : 'muted', timeLabel);
+    const timePart = fg('text', timeLabel);
     const tags = [entry.launchMode, entry.model].filter(Boolean).join(' · ');
     const tagPart = tags ? ` ${fg('muted', `[${tags}]`)}` : '';
     const detailPart = entry.activityEvent ? `${sep}${fg('dim', short(entry.activityEvent, 32))}` : '';
@@ -246,15 +167,17 @@ export function createLiveTrackerWidget(entries: LiveMemberEntry[], now: number,
   };
 }
 
-export function liveStatusBar(entries: LiveMemberEntry[], now = Date.now()): string {
-  const active = entries.filter(e => e.phase === 'starting' || e.phase === 'running');
-  if (!active.length) return `team: main (${entries.length})`;
-  const summary = active
-    .slice(0, 2)
-    .map(e => `${e.name} ${formatElapsed(now - e.startedAt)}`)
-    .join(', ');
-  const more = active.length > 2 ? ` +${active.length - 2}` : '';
-  return `team: main · ${summary}${more}`;
+export function liveStatusBar(entries: LiveMemberEntry[], now = Date.now(), review = 0, attention = 0, queued = 0): string {
+  const parts = ['team: main'];
+  if (entries.length) {
+    const summary = entries.slice(0, 2).map(e => `${e.name} ${formatElapsed(now - e.startedAt)}`).join(', ');
+    parts.push(summary + (entries.length > 2 ? ` +${entries.length - 2}` : ''));
+  }
+  if (review) parts.push(`待验收 ${review}`);
+  if (attention) parts.push(`需处理 ${attention}`);
+  if (queued) parts.push(`等待前置 ${queued}`);
+  if (!entries.length && parts.length > 1) parts.push('/warp-team list');
+  return parts.join(' · ');
 }
 
 export function reportView(name: string, task: string, report: Outcome, old: boolean, warning: string): Line[] {

@@ -1,14 +1,33 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { PI_EVENTS, queryWarpCapabilities, type WarpAbortedEvent, type WarpPolicySnapshot } from '../../pi-protocol/index.ts';
-import { launchWorker, stopHeadlessWorker } from '../src/launcher.ts';
-import { contact, listen, registerTeam } from '../src/team.ts';
+import { PI_EVENTS, queryWarpCapabilities, type WarpAbortedEvent, type WarpPolicySnapshot } from 'pi-protocol';
+import { launchWorker, stopHeadlessWorker } from 'pi-runtime/launcher';
+import { contact, listen } from '../src/protocol.ts';
+import { registerTeam } from '../src/tools.ts';
+import { cleanupRoomSnapshotIfEmpty } from '../src/room-state.ts';
+
+test('长路径 Room 使用外置 UDS 时仍能联络成员并保留恢复快照', async t => {
+  const room = mkdtempSync(join(tmpdir(), '长'.repeat(35)));
+  t.after(() => rmSync(room, { recursive: true, force: true }));
+  const file = join(room, 'state.json');
+  writeFileSync(file, '{}');
+  const server = await listen(room, 'worker', () => true, () => {});
+  try {
+    assert.equal(await contact(room, 'worker'), 'idle');
+    cleanupRoomSnapshotIfEmpty(room, ['worker']);
+    assert.ok(existsSync(file));
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+  cleanupRoomSnapshotIfEmpty(room, ['worker']);
+  assert.equal(existsSync(file), false);
+});
 import { fixture } from './fixture.ts';
 
 function makeFakePi() {

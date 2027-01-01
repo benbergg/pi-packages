@@ -2,11 +2,13 @@
   "name": "pi-swarm",
   "version": "0.1.0",
   "private": true,
+  "exports": { ".": "./index.ts", "./in-memory-teams": "./src/in-memory-teams.ts" },
   "type": "module",
   "bin": {
     "pi-warp-ctl": "./bin/pi-warp-ctl.ts"
   },
   "pi": { "extensions": ["./index.ts"] },
+  "dependencies": { "pi-runtime": "0.1.0", "pi-protocol": "0.1.0" },
   "keywords": ["pi-package"],
   "scripts": {
     "test": "node --test test/*.test.ts"

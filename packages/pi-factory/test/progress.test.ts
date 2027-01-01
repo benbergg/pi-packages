@@ -14,9 +14,9 @@ import { tmpdir } from 'node:os';
 import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
 import { registerFactory } from '../extensions/factory.ts';
 import { git, head } from '../src/git.ts';
-import { PI_EVENTS, type QueryModels } from '../../pi-protocol/index.ts';
-import { openResearchTeam } from '../../pi-swarm/src/research-team.ts';
-import { openFactoryTeam } from '../../pi-swarm/src/team.ts';
+import { PI_EVENTS, type QueryModels } from 'pi-protocol';
+import { openResearchTeam } from 'pi-swarm/in-memory-teams';
+import { openFactoryTeam } from 'pi-swarm/in-memory-teams';
 import { monitor, readTimeline } from '../src/progress.ts';
 import { type Task } from '../src/controller.ts';
 

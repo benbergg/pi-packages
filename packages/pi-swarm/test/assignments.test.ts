@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { contact, listen, registerTeam } from '../src/team.ts';
+import { contact, listen } from '../src/protocol.ts';
+import { registerTeam } from '../src/tools.ts';
 import { fixture, git } from './fixture.ts';
 
-import { queryFactoryTeam, queryModels, PI_EVENTS } from '../../pi-protocol/index.ts';
+import { queryFactoryTeam, queryModels, PI_EVENTS } from 'pi-protocol';
 
 test('Factory SDK 专家汇合只更新进度，无 Warp 成员、主会话消息或自动请求', t => {
   const s = session(t, process.cwd(), async () => { throw new Error('不可启动 Warp'); });
@@ -123,6 +124,31 @@ function pair(t: TestContext, cwd = process.cwd(), timeout = false, ready = true
 const hints = { expanded: false, keyHint: () => '展开', outputPad: 1 };
 const theme = { fg: (_color: string, text: string) => text };
 
+test('连续验收 20 名成员仅保留连接，可列索引、复用和按 ID 回查', async t => {
+  const p = pair(t);
+  const { call, tracker } = p.main;
+  let last = '';
+  for (let i = 1; i <= 20; i++) {
+    last = (await call('agent_spawn', { name: `worker${i}`, task: `检查${i}` })).details.taskId;
+    assert.equal(tracker.lines.length, 3);
+    p.child.start(); p.child.turn(`证据${i}`); await p.child.settle();
+    assert.deepEqual(tracker.lines, []);
+    assert.equal(tracker.status, 'team: main · 待验收 1 · /warp-team list');
+    await call('agent_accept', { taskId: last, decision: 'accept', evidence: '已复核' });
+    assert.equal(tracker.status, 'team: main');
+  }
+  assert.equal(await p.list(), '当前无待办\n空闲连接 20 · /warp-team list --all');
+  const index = await p.list({ all: true });
+  assert.equal(index.match(/worker\d+: idle/g)?.length, 20);
+  assert.ok(index.includes(last));
+  await p.main.emit('warp-team', 'list --all');
+  assert.equal(p.main.notes.at(-1), index);
+  assert.match(await p.list({ taskId: last, all: true }), /证据20.*验收通过/s);
+  await call('agent_assign', { name: 'worker20', task: '复用' });
+  assert.match(tracker.lines[1], /worker20/);
+  assert.equal(p.launches, 20);
+});
+
 test('成员求助立即穿过汇合屏障，其余成员继续工作', async t => {
   const p = pair(t);
   const { call } = p.main;
@@ -130,7 +156,11 @@ test('成员求助立即穿过汇合屏障，其余成员继续工作', async t 
   const waiting = p.child;
   await call('agent_spawn', {name: 'other', task: '独立取证', barrier: true});
   p.child.start();
+  assert.equal(p.main.tracker.lines.length, 4);
   waiting.start(); waiting.turn('缺原文\n{"warpTask":"needs_help","reason":"缺原文"}'); await waiting.settle();
+  assert.equal(p.main.tracker.lines.length, 3);
+  assert.match(p.main.tracker.lines[1], /other/);
+  assert.match(p.main.tracker.status, /需处理 1/);
   assert.equal(p.main.messages.length, 1);
   assert.match(p.main.messages[0].content, /缺原文/);
   assert.deepEqual(p.main.options[0], {triggerTurn: true, deliverAs: 'followUp'});
@@ -158,11 +188,15 @@ test('独立根任务：拒绝不启动，同根仅确认一次，结束后不�
   p.child.turn('缺少定义\n{"warpTask":"needs_help","reason":"缺少定义"}'); await p.child.settle();
   const second = await p.main.invoke('agent_assign', { ...job, previousTaskId: first.details.taskId, inputs: 'defs.ts:18' });
   assert.notEqual(first.details.taskId, second.details.taskId);
+  assert.doesNotMatch(p.main.tracker.status, /需处理/);
+  assert.doesNotMatch(await p.list(), /缺少定义/);
   assert.ok(p.child.messages[1].content.includes(first.details.taskId));
   assert.match(p.child.messages[1].content, /defs.ts:18/);
   assert.equal(count, 1);
   p.child.start(); p.child.turn('done'); await p.child.settle();
   await p.main.invoke('agent_root', { action: 'end', rootId });
+  assert.equal(p.main.tracker.status, 'team: main');
+  assert.match(await p.list(), /当前无待办/);
   await assert.rejects(p.main.invoke('agent_assign', job), /授权/);
   const next = await p.main.invoke('agent_root', start);
   assert.equal(count, 2);
@@ -232,7 +266,7 @@ for (const guarded of [false, true]) test(`派工和查询全文及发送契约 
   const member = `api: idle\n${location}\n${taskId} 任务：T1\n最近进展：刚刚（收到回报）\n回报：已回报 ${text}\n待主控验收`;
   for (const args of [{}, { name: 'api' }, { taskId }]) {
     const result = await main.call('agent_list', args);
-    assert.deepEqual(result.content, [{ type: 'text', text: Object.keys(args).length ? member : `${member}\nmain: idle` }]);
+    assert.deepEqual(result.content, [{ type: 'text', text: Object.keys(args).length ? member : `【待验收】\n${member}\n空闲连接 1 · /warp-team list --all` }]);
     assert.equal(main.renderers.get('agent_list')!(result, { expanded: true }, theme, hints).text, result.content[0].text);
     assert.deepEqual(result.details.reports, [report]);
     assert.deepEqual(result.details.cycles, []);
@@ -284,13 +318,15 @@ test('投递响应丢失不重发，迟到回报可归属', async t => {
   });
   const { details } = await main.call('agent_spawn', { name: 'api', task: 'lost' });
   assert.equal(details.status, '投递不确定');
+  assert.deepEqual(main.tracker.lines, []);
+  assert.match(main.tracker.status, /需处理 1/);
   await contact(room, 'main', JSON.stringify({ name: 'api', taskId: details.taskId, status: '已回报', text: 'late' }), '/report');
   assert.match((await main.call('agent_list')).content[0].text, /已回报 late/);
   assert.equal(count, 1);
   const older = await main.call('agent_assign', { name: 'api', task: 'again' });
   await main.call('agent_assign', { name: 'api', task: 'third' });
   await main.emit('warp-team', 'list');
-  assert.match(main.notes.at(-1)!, /此前记录.*未声明进度.*lost.*此前记录.*投递不确定.*again.*最近派工.*投递不确定.*third/s);
+  assert.match(main.notes.at(-1)!, /【需处理】.*投递不确定.*again.*投递不确定.*third.*【待验收】.*未声明进度.*lost/s);
   const late = { name: 'api', taskId: older.details.taskId, status: '已回报', text: 'late again' };
   await contact(room, 'main', JSON.stringify(late), '/report');
   await assert.rejects(main.call('agent_accept', { taskId: late.taskId, decision: 'accept', evidence: '迟到' }), /验收/);
@@ -335,6 +371,11 @@ test('按最新任务识别循环等待，续派解除，历史和外部依赖�
   await wait('web', 'core');
   assert.deepEqual((await main.call('agent_list')).details.cycles, [['core', 'cli', 'web']]);
   assert.equal(main.messages.length, 5);
+  const [core] = (await main.call('agent_list', { name: 'core' })).details.reports;
+  await main.call('agent_spawn', { name: 'backup', task: '接替 core', previousTaskId: core.taskId });
+  const current = await main.call('agent_list');
+  assert.deepEqual(current.details.cycles, []);
+  assert.ok(!current.content[0].text.includes(core.taskId));
 });
 
 test('最近进展按任务计时，查询和聊天不刷新，回报后保留历史时间', async t => {
@@ -375,8 +416,10 @@ test('成员自报进度在通知、命令和查询一致，续派不覆盖依�
   await main.emit('warp-team', 'list api');
   assert.match(main.notes.at(-1)!, blocked);
   assert.match(await p.list(), /api: idle/);
+  let previousTaskId = first;
   for (const [state, label] of [['partial', '部分完成'], ['needs_help', '需要主控协助'], ['completed', '已完成']]) {
-    await p.next(); child.start();
+    previousTaskId = (await main.call('agent_assign', { name: 'api', task: '补充', previousTaskId })).details.taskId;
+    child.start();
     child.turn(`验证结果\n${JSON.stringify({ warpTask: state, reason: state === 'completed' ? undefined : '缺少测试数据' })}`);
     await child.settle();
     const latest = await main.call('agent_list');
@@ -401,16 +444,16 @@ test('旧版文本和不完整的状态声明保留原文，中止或失败不�
   for (const text of ['已完成', '{"warpTask":', '{"warpTask":"unknown"}', '{"warpTask":"blocked","reason":" "}',
     '{"warpTask":"completed","dependsOn":"core"}', '{"warpTask":"completed"}\n仅为示例']) {
     child.start(); child.turn(text); await child.settle();
-    const [report] = (await p.main.call('agent_list')).details.reports;
+    const report = (await p.main.call('agent_list')).details.reports.at(-1);
     assert.equal(report.text, text);
     assert.equal(report.progress, undefined);
     await p.next();
   }
   child.start(); child.turn('{"warpTask":"completed"}', 'error'); await child.settle();
   assert.match(await p.list(), /回报：失败/);
-  await p.next(); child.start(); child.turn('{"warpTask":"completed"}'); await child.settle(true);
+  const aborted = await p.next(); child.start(); child.turn('{"warpTask":"completed"}'); await child.settle(true);
   assert.match(await p.list(), /回报：已中止/);
-  assert.doesNotMatch(await p.list(), /completed/);
+  assert.doesNotMatch(await p.list({ taskId: aborted.details.taskId }), /completed/);
 });
 
 test('派工传递本次授权范围，续派不沿用上次范围', async t => {
@@ -442,7 +485,7 @@ test('聊天与任务分段，续派、并发拒绝、异常回报和离线历�
   assert.doesNotMatch(await p.list(), /CHAT|FAKE|T2/);
   const attempts = await Promise.allSettled([p.next(), p.next()]);
   assert.equal(attempts.filter(x => x.status === 'fulfilled').length, 1);
-  assert.doesNotMatch(await p.list(), /RESULT_ONE/);
+  assert.match(await p.list(), /【待验收】.*RESULT_ONE.*【执行中】.*T2/s);
   assert.match(await p.list({ taskId: first }), /RESULT_ONE/);
   const replay = (name: string) => contact(p.room, 'main', JSON.stringify({ taskId: first, name, status: '已回报', text: 'late' }), '/report');
   await replay('api'); await assert.rejects(replay('web'), /不匹配/);
@@ -547,6 +590,9 @@ test('已应用补丁验证失败时保留工作区和否决记录，不启动�
   assert.notEqual(readFileSync(join(repo, 'value'), 'utf8'), 'expected');
   await call('agent_accept', {taskId, decision: 'reject', reason: 'value 结果错误'});
   assert.match(await p.list({taskId}), /已否决：value 结果错误/);
+  assert.equal(p.main.tracker.status, 'team: main');
+  assert.match(await p.list(), /当前无待办.*已停止排队 1/s);
+  assert.doesNotMatch(await p.list(), /value 结果错误|自报通过/);
   assert.equal(p.launches, 1);
   assert.equal(readFileSync(join(repo, 'user'), 'utf8'), '保留');
   assert.equal(readFileSync(join(workspace.directory, 'value'), 'utf8'), 'wrong');
@@ -673,7 +719,7 @@ test('启动取消后保留工作树，不重复创建或自动派发', async t 
   const args = { name: 'api', task: 'T1', base: 'HEAD' };
   await assert.rejects(main.call('agent_spawn', args, controller.signal), /AbortError.*独立工作树/);
   await assert.rejects(main.call('agent_spawn', args), /已存在/);
-  const list = (await main.call('agent_list')).content[0].text;
+  const list = (await main.call('agent_list', { all: true })).content[0].text;
   assert.match(list, /api: offline[\s\S]*独立工作树/);
   assert.doesNotMatch(list, /T1/);
   assert.match(git(repo, 'worktree', 'list'), /pi\/pi-team-\w+\/api/);
@@ -819,11 +865,13 @@ test('agent_report 结构化进度回报与校验，且不覆盖中止/失败', 
   await p.child.call('agent_report', { state: 'completed', summary: '全部测试通过' });
   p.child.turn('', 'toolUse');
   await p.child.settle();
-  const [second] = (await p.main.call('agent_list')).details.reports;
+  const [pending, second] = (await p.main.call('agent_list')).details.reports;
+  assert.deepEqual(pending, first);
   assert.deepEqual(second.progress, { state: 'completed' });
   assert.equal(second.text, '全部测试通过');
 
   // 中止仍覆盖为已中止，不报告完成
+  await p.main.call('agent_accept', { taskId: second.taskId, decision: 'accept', evidence: '已检查' });
   await p.next();
   p.child.start();
   await p.child.call('agent_report', { state: 'completed', summary: '即将完成' });
@@ -858,6 +906,29 @@ test('agent_abort 中止运行中成员并处理空闲/离线，活动推送在�
   assert.match(await p.list(), /工具返回 edit_file/);
 });
 
+test('自动关闭后同名重开，旧单验收不影响新任务和工作树交付', async t => {
+  const { root, repo } = fixture(t);
+  const home = process.env.HOME;
+  process.env.HOME = root;
+  t.after(() => { process.env.HOME = home; });
+  const p = pair(t, repo);
+  const { call, tracker } = p.main;
+  const { taskId, workspace } = (await call('agent_spawn', { name: 'api', task: '修改', autoClose: true, base: 'HEAD' })).details;
+  writeFileSync(join(workspace.directory, 'value'), 'changed');
+  p.child.start(); p.child.turn('旧单结果'); await p.child.settle();
+  const file = join(p.room, 'state.json');
+  for (let i = 0; i < 100 && JSON.parse(readFileSync(file, 'utf8')).members.length; i++) await new Promise(r => setTimeout(r, 10));
+  assert.match(await p.list({ all: true }), /api: 已关闭/);
+  assert.ok((await call('agent_changes', { name: 'api', paths: ['value'] })).details.previewId);
+  await p.spawn();
+  assert.match(await p.list(), /待验收.*旧单结果.*执行中.*T1/s);
+  await call('agent_accept', { taskId, decision: 'accept', evidence: '已核对差异' });
+  assert.doesNotMatch(await p.list(), /旧单结果/);
+  assert.equal(tracker.lines.length, 3);
+  assert.doesNotMatch(tracker.status, /待验收/);
+  assert.match(await p.list({ name: 'api' }), /旧单结果.*验收通过.*T1/s);
+});
+
 test('最后一个成员自动关闭后恢复待核及排队事实，不恢复授权或自动重派', async t => {
   const { repo } = fixture(t);
   const p = pair(t, repo);
@@ -869,11 +940,17 @@ test('最后一个成员自动关闭后恢复待核及排队事实，不恢复�
   for (let i = 0; i < 100 && snapshot().members.length; i++) await new Promise(r => setTimeout(r, 10));
   assert.equal(snapshot().members.length, 0);
   assert.equal(snapshot().queue[0].taskId, b);
+  assert.deepEqual(p.main.tracker.lines, []);
+  assert.match(p.main.tracker.status, /待验收 1 · 等待前置 1/);
+  assert.match(await p.list(), /【待验收】.*待核材料.*【等待前置】.*待交接/s);
+  assert.match(await p.list({ all: true }), /api: 已关闭.*next: 未启动/s);
   assert.doesNotMatch(readFileSync(file, 'utf8'), /"(ctx|grant)":/);
   await p.main.emit('session_shutdown');
   let launches = 0;
   const restored = session(t, repo, async () => { launches++; });
   await restored.call('agent_recover', { room: p.room });
+  assert.match((await restored.call('agent_list')).content[0].text, /待核材料.*已停止排队 1/s);
+  assert.match((await restored.call('agent_list', {all: true})).content[0].text, /next: 未启动 · 已停止/);
   assert.match((await restored.call('agent_list', {taskId: a})).content[0].text, /待核材料/);
   assert.match((await restored.call('agent_list', {taskId: b})).content[0].text, /重启后未恢复授权/);
   await assert.rejects(restored.call('agent_accept', {taskId: a, decision: 'accept', evidence: '新会话'}), /授权/);
@@ -894,6 +971,7 @@ for (const version of [1, 2]) test(`恢复 v${version} 仅保留旧回报，不�
   await restored.call('agent_recover', {room: p.room});
   const result = await restored.call('agent_list', {taskId: id});
   assert.match(result.content[0].text, /历史结果/);
+  assert.match((await restored.call('agent_list')).content[0].text, /当前无待办/);
   assert.doesNotMatch(result.content[0].text, /验收通过/);
   await assert.rejects(restored.call('agent_accept', {taskId: id, decision: 'accept', evidence: '旧回报'}), /验收/);
 });
@@ -1184,11 +1262,12 @@ test('authorityBrief 自动注入、barrier 软汇合唤醒与 pi-plan:close-adv
   assert.equal(main.messages.length, 2);
   assert.deepEqual(main.options[1], { triggerTurn: true, deliverAs: 'followUp' });
   assert.match(main.messages[1].content, /\[团队汇合完成 2\/2\]/);
+  assert.equal(main.state.emitted.filter(e => e.name === 'pi-swarm:reported').length, 2);
   assert.equal(main.state.emitted.filter(e => e.name === 'pi-warp:reported').length, 2);
 
   // 4. 收到 pi-plan:close-advisory 时自动关闭遗留的共享只读成员
   main.emit('pi-plan:close-advisory', { names: ['marks', 'verify'] });
   await new Promise(r => setTimeout(r, 30));
   const statusAfter = (await main.call('agent_list')).content[0].text as string;
-  assert.equal(statusAfter, 'main: idle');
+  assert.equal(statusAfter, '当前无待办\n空闲连接 0 · /warp-team list --all');
 });

@@ -1,5 +1,5 @@
 import { Type, type Static } from 'typebox';
-import type { LaunchOptions } from './launcher.ts';
+import type { LaunchOptions } from 'pi-runtime/launcher';
 import type { RecordItem } from './protocol.ts';
 
 const text = Type.String({ pattern: '\\S' });
@@ -47,24 +47,4 @@ export function verdict(item: RecordItem) {
   if (item.decision?.decision === 'reject') return `已否决：${item.decision.reason}`;
   if (item.decision?.decision === 'accept') return `验收通过：${item.decision.evidence}`;
   return reviewable(item) ? '待主控验收' : '';
-}
-
-export function dependencyInput(job: Dispatch, history: Map<string, RecordItem>, queue: Map<string, Dispatch>) {
-  const accepted: string[] = [];
-  for (const id of job.dependsOn) {
-    const item = history.get(id);
-    const dep = item ?? queue.get(id);
-    if (!dep) throw new Error(`依赖任务不存在：${id}`);
-    if (!job.rootId || dep.rootId !== job.rootId) throw new Error(`依赖不属于当前根任务：${id}`);
-    if (!item) continue;
-    if (item.retired || item.decision?.decision === 'reject' || (item.report && !reviewable(item))) {
-      throw new Error(`依赖任务 ${id} 已失败或未通过验收`);
-    }
-    if (!item.decision) continue;
-    const { handoff, evidence } = item.decision;
-    if (!handoff && !job.inputs) throw new Error(`缺少 ${id} 的交接材料，请在 inputs 补充来源与限制`);
-    accepted.push(`前置 ${id}：${handoff ?? job.inputs}\n核实依据：${evidence}`);
-  }
-  if (accepted.length !== job.dependsOn.length) return undefined;
-  return [...accepted, job.task].join('\n\n');
 }

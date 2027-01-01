@@ -1,5 +1,5 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { PI_EVENTS, type EventBusLike, type ModelCandidate, type QueryModels, type QuotaSnapshot, type Tier } from '../../pi-protocol/index.ts';
+import { PI_EVENTS, type EventBusLike, type ModelCandidate, type QueryModels, type QuotaSnapshot, type Tier } from 'pi-protocol';
 
 const tiers = new Map<string, Tier>([
   ['openai-codex/gpt-6.3-astra', 'high'], ['minimax-code/MiniMax-M4', 'high'],

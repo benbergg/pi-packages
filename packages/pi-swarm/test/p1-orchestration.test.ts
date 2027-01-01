@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { realpathSync } from 'node:fs';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { contact, DEFAULT_TASK_TIMEOUT_MS, listen, registerTeam, resolveTaskTimeoutMs } from '../src/team.ts';
+import { contact, listen } from '../src/protocol.ts';
+import { DEFAULT_TASK_TIMEOUT_MS, resolveTaskTimeoutMs } from '../src/worker-lifecycle.ts';
+import { registerTeam } from '../src/tools.ts';
 import { describeReport, formatUsageSummary } from '../src/protocol.ts';
 import { fixture } from './fixture.ts';
 

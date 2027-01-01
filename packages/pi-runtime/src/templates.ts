@@ -1,5 +1,5 @@
 import type { TabConfig } from './tabconfig.ts';
-import type { Worktree } from './worktrees.ts';
+import type { Worktree } from 'pi-protocol';
 
 export const WORKTREE_FILE = 'pi_worktree.toml';
 

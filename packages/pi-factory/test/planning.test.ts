@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { Factory, store, type Host, type Task } from '../src/controller.ts';
 import { git, head, fullScope } from '../src/git.ts';
 import { unitReview } from '../src/group.ts';
-import { openFactoryTeam } from '../../pi-swarm/src/team.ts';
+import { openFactoryTeam } from 'pi-swarm/in-memory-teams';
 
 const report = {
   proposal: '核查上限',

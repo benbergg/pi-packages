@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import * as c from '../src/control-client.ts';
-import { formatComparisonMarkdown } from '../src/eval.ts';
-import { runSuiteFile } from '../src/suite-runner.ts';
+import * as c from '../src/core/client.ts';
+import { formatComparisonMarkdown } from '../src/eval/eval.ts';
+import { runSuiteFile } from '../src/eval/suite-runner.ts';
 import type { WaitUntil, ControlLaunchMode } from '../src/types.ts';
-import type { ThinkingLevel } from '../../pi-protocol/index.ts';
+import type { ThinkingLevel } from 'pi-protocol';
 const usage =
-  'pi-ctl start|list|status|screen|send|wait|respond|policy|events|messages|config|abort|close-member|eval|compare|run-suite|stop [sessionId] [--json]\nstart: --profile factory --mode tab|split|headless --cwd DIR --model ID --provider NAME --thinking LEVEL -e EXT\nwait: --until settled|prompt|idle|factory-phase:阶段|factory-done|workers-done\nrespond: [promptId] --select LABEL|--index N|--text TEXT|--confirm|--deny|--cancel\npolicy: --auto-approve --auto-pattern PATTERN --prefer LABEL --auto-read-pages --local-editor | --clear';
+  'pi-ctl start|list|status|screen|send|wait|respond|policy|events|messages|config|abort|close-member|eval|compare|run-suite|stop [sessionId] [--json]\nstart: --tag TAG --profile factory --mode tab|split|headless --cwd DIR --model ID --provider NAME --thinking LEVEL -e EXT\nwait: --until settled|prompt|idle|factory-phase:阶段|factory-done|plan-status:阶段|workers-done\nrespond: [promptId] --select LABEL|--index N|--text TEXT|--confirm|--deny|--cancel\npolicy: --auto-approve --auto-pattern PATTERN --prefer LABEL --auto-read-pages --local-editor | --clear';
 const str = { type: 'string' } as const,
   flag = { type: 'boolean' } as const,
   multi = { type: 'string', multiple: true } as const;
@@ -21,6 +21,7 @@ async function main() {
       help: { ...flag, short: 'h' },
       cwd: str,
       name: str,
+      tag: multi,
       mode: str,
       profile: str,
       tab: str,
@@ -84,6 +85,7 @@ async function main() {
     return c.startControlSession({
       ...o,
       sessionId: v.name,
+      tags: v.tag,
       cwd: v.cwd,
       mode: v.mode as ControlLaunchMode,
       model: v.model,

@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { ExtensionUIContext } from '@earendil-works/pi-coding-agent';
-import type { UiPromptBridge, UiPromptResolution } from '../../pi-protocol/index.ts';
-import type { ControlAutoPolicy, PendingUiPrompt, Reply, UiSnapshot } from './types.ts';
+import type { UiPromptBridge, UiPromptResolution } from 'pi-protocol';
+import type { ControlAutoPolicy, PendingUiPrompt, Reply, UiSnapshot } from '../types.ts';
 
 type Spec = Omit<PendingUiPrompt, 'id' | 'createdAt'>;
 type Log = (type: string, data: Record<string, unknown>) => void;

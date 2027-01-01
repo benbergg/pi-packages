@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import type { QueryModels } from '../../pi-protocol/index.ts';
+import type { QueryModels } from 'pi-protocol';
 import type { ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
 import { minimumRequests, purpose, reusable, store, type Intake, type Task } from './controller.ts';
 import { git, head, relativePath, type Scope } from './git.ts';

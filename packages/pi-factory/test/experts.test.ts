@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { openFactoryTeam } from '../../pi-swarm/src/team.ts';
+import { openFactoryTeam } from 'pi-swarm/in-memory-teams';
 import { consult, panelMinimum, type PanelHost, type Reports } from '../src/experts.ts';
 import { Factory, type Host } from '../src/controller.ts';
 import { git, head, fullScope } from '../src/git.ts';

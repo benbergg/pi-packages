@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderTabConfig, validateTabConfig } from '../src/tabconfig.ts';
-import { buildReopenConfig, buildRepoConfig, buildWorktreeConfig, repoFileName, repoSlug } from '../src/templates.ts';
+import { renderTabConfig, validateTabConfig } from 'pi-runtime/tabconfig';
+import { buildReopenConfig, buildRepoConfig, buildWorktreeConfig, repoFileName, repoSlug } from 'pi-runtime/templates';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fixture, git } from './fixture.ts';

@@ -1,3 +1,4 @@
+import { saveSessionFile } from './session-store.ts';
 import { randomUUID } from 'node:crypto';
 import {
   appendFileSync,
@@ -5,8 +6,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
-  writeFileSync,
+
 } from 'node:fs';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -20,7 +20,7 @@ import {
   type WarpReportedEvent,
   type WarpDispatchedEvent,
   type WarpAbortedEvent,
-} from '../../pi-protocol/index.ts';
+} from 'pi-protocol';
 import {
   controlRootDir,
   validateSessionId,
@@ -33,19 +33,12 @@ import {
   type ControlTraceEvent,
   type ControlMessageSummary,
   type TeamControlHooks,
-} from './types.ts';
-import { installUiProxy } from './ui-proxy.ts';
-import { factoryObserver } from './factory-observer.ts';
-import { evaluateSessionDir, readTrace } from './eval.ts';
+} from '../types.ts';
+import { installUiProxy } from '../ui/ui-proxy.ts';
+import { sessionDomains, statusAliases } from './domains.ts';
+import { evaluateSessionDir, readTrace } from '../eval/eval.ts';
 
-async function body(req: IncomingMessage) {
-  let s = '';
-  req.setEncoding('utf8');
-  for await (const c of req) s += c;
-  const obj: Record<string, unknown> = JSON.parse(s || '{}');
-  if (!obj || Array.isArray(obj) || typeof obj !== 'object') throw Error('需要 JSON 对象');
-  return obj;
-}
+import { readJsonBody as body } from 'pi-runtime/uds';
 export function readPolicy(value: unknown): ControlAutoPolicy {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('无效 policy');
   for (const [k, v] of Object.entries(value)) {
@@ -89,11 +82,7 @@ export function registerControlServer(pi: ExtensionAPI) {
       lastEventAt = Date.now();
     const team: { hooks?: TeamControlHooks } = {};
     pi.events.emit(PI_EVENTS.TEAM_CONTROL, team);
-    const persist = () => {
-      const file = join(meta.sessionDir, 'meta.json');
-      writeFileSync(file + '.tmp', JSON.stringify(meta, null, 2), { mode: 0o600 });
-      renameSync(file + '.tmp', file);
-    };
+    const persist = () => saveSessionFile(meta.sessionDir, 'meta.json', meta);
     const streams = new Set<ServerResponse>();
     const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     function log(type: string, data?: Record<string, unknown>) {
@@ -105,19 +94,19 @@ export function registerControlServer(pi: ExtensionAPI) {
       }
       return evt.seq;
     }
-    const observe = factoryObserver(pi.events, meta, persist, log);
+    const { observe, observers, matchWait } = sessionDomains(pi.events, meta, persist, log);
     const ui = installUiProxy(ctx.ui, () => meta.policy ?? {}, log, ctx.mode === 'tui');
     let lastBusy = false;
     function activity() {
-      const factory = observe(),
+      const domains = observe(),
         idle = ctx.isIdle(),
         hasPendingMessages = ctx.hasPendingMessages(),
         teamSnapshot = team.hooks?.snapshot();
       const busy =
-        !idle || hasPendingMessages || (teamSnapshot?.pendingAssignments ?? 0) > 0 || factory.active;
+        !idle || hasPendingMessages || (teamSnapshot?.pendingAssignments ?? 0) > 0 || Object.values(domains).some(d => d.busy ?? d.active);
       if (streams.size && lastBusy !== busy) log('busy_change', { busy });
       lastBusy = busy;
-      return { factory, idle, hasPendingMessages, team: teamSnapshot, busy };
+      return { domains, ...statusAliases(domains), idle, hasPendingMessages, team: teamSnapshot, busy };
     }
     function status(): ControlStatusResponse {
       const current = activity();
@@ -129,6 +118,7 @@ export function registerControlServer(pi: ExtensionAPI) {
         cwd: ctx.cwd,
         mode: ctx.mode,
         ...current,
+        tags: meta.tags,
         model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id },
         thinkingLevel: ctx.thinkingLevel,
         contextUsage: ctx.getContextUsage(),
@@ -166,8 +156,12 @@ export function registerControlServer(pi: ExtensionAPI) {
         case 'GET /health':
           return { ok: true, protocolVersion: 2, sessionId: meta.sessionId, pid: process.pid };
         case 'GET /screen':
-        case 'GET /status':
-          return status();
+        case 'GET /status': {
+          const snapshot = status();
+          const until = q.get('until');
+          if (until !== null) snapshot.waitMatched = matchWait(until, snapshot.domains, snapshot.pendingPrompts.length > 0);
+          return snapshot;
+        }
         case 'GET /events': {
           const types = q.get('types')?.split(','),
             since = Number(q.get('since') ?? 0);
@@ -189,7 +183,7 @@ export function registerControlServer(pi: ExtensionAPI) {
         }
         case 'GET /eval':
           observe();
-          return evaluateSessionDir(meta.sessionDir);
+          return evaluateSessionDir(meta.sessionDir, observers.values());
         case 'POST /send': {
           const b = await body(req);
           if (typeof b.message !== 'string' || !b.message.trim()) throw Error('需要 message');
@@ -398,14 +392,14 @@ export function registerControlServer(pi: ExtensionAPI) {
   pi.on('tool_result', (e) => {
     running?.log('tool_result', { toolName: e.toolName, toolCallId: e.toolCallId, isError: e.isError });
   });
-  pi.events.on(PI_EVENTS.WARP_DISPATCHED, (d) =>
-    running?.log('warp_dispatched', { ...(d as WarpDispatchedEvent) }),
+  pi.events.on(PI_EVENTS.SWARM_DISPATCHED, (d) =>
+    running?.log('swarm_dispatched', { ...(d as WarpDispatchedEvent) }),
   );
-  pi.events.on(PI_EVENTS.WARP_ABORTED, (d) => running?.log('warp_aborted', { ...(d as WarpAbortedEvent) }));
-  pi.events.on(PI_EVENTS.WARP_REPORTED, (d) => {
+  pi.events.on(PI_EVENTS.SWARM_ABORTED, (d) => running?.log('swarm_aborted', { ...(d as WarpAbortedEvent) }));
+  pi.events.on(PI_EVENTS.SWARM_REPORTED, (d) => {
     const e = d as WarpReportedEvent;
     if (e.usage) running?.addUsage(e.usage, true);
-    running?.log('warp_reported', { ...e });
+    running?.log('swarm_reported', { ...e });
   });
   return { stop };
 }

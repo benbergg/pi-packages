@@ -19,8 +19,12 @@ export function repository(path: string) {
 function wikiRoot() {
   if (process.env.PI_WIKI_GLOBAL_ROOT) return process.env.PI_WIKI_GLOBAL_ROOT;
   const require = createRequire(import.meta.url);
-  const file = '../../pi-wiki/src/config.mjs';
-  if (!existsSync(new URL(file, import.meta.url))) return;
+  let file: string;
+  try { file = require.resolve('pi-wiki/config'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') return;
+    throw error;
+  }
   const wiki: { loadConfig(options: { cwd: string }): { config: { globalRoot: string } } } = require(file);
   return wiki.loadConfig({ cwd: '/' }).config.globalRoot;
 }

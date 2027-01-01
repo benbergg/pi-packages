@@ -1,13 +1,13 @@
-import type { WarpReportedEvent } from '../../pi-protocol/index.ts';
+import type { WarpReportedEvent } from 'pi-protocol';
 import {
   addUsageTotals,
   emptyUsageTotals,
   type ControlEvaluationReport,
   type ControlSessionMeta,
   type ControlTraceEvent,
-} from './types.ts';
+} from '../types.ts';
 
-/** Integrate observed spans once, even when several prompts, workers and Factory overlap. */
+/** Integrate observed spans once, even when several prompts, workers and domains overlap. */
 export function traceMetrics(meta: ControlSessionMeta, events: ControlTraceEvent[], now: number) {
   const start = meta.startedAt ?? meta.createdAt,
     end = meta.stoppedAt ?? now;
@@ -15,6 +15,7 @@ export function traceMetrics(meta: ControlSessionMeta, events: ControlTraceEvent
     wallDurationMs: Math.max(0, end - start),
     agentActiveMs: 0,
     factoryActiveMs: 0,
+    domainActiveMs: {},
     activeMs: 0,
     uiWaitMs: 0,
     eventCount: events.length,
@@ -38,20 +39,28 @@ export function traceMetrics(meta: ControlSessionMeta, events: ControlTraceEvent
   const anomalies: string[] = [];
   let last = start,
     agent = false,
-    factory = false,
+    activeDomains = new Set<string>(),
     main = emptyUsageTotals(),
     team = emptyUsageTotals();
   function advance(at: number) {
     const delta = Math.max(0, at - last);
     if (agent) timeline.agentActiveMs += delta;
-    if (factory) timeline.factoryActiveMs += delta;
+    for (const name of activeDomains)
+      timeline.domainActiveMs[name] = (timeline.domainActiveMs[name] ?? 0) + delta;
     if (open.size) timeline.uiWaitMs += delta;
-    if (agent || factory || pendingWorkers.size) timeline.activeMs += delta;
+    if (agent || activeDomains.size || pendingWorkers.size) timeline.activeMs += delta;
     last = at;
   }
   for (const e of events) {
     advance(e.at);
     const d = e.data ?? {};
+    const domain = d.domain ?? (e.type === 'factory_phase_change' ? 'factory' : undefined);
+    if (typeof domain === 'string') {
+      if (d.active) activeDomains.add(domain);
+      else activeDomains.delete(domain);
+      const phase = d.phase ?? (d.task as { phase?: string } | undefined)?.phase;
+      if (typeof phase === 'string' && timeline.stagesVisited.at(-1) !== phase) timeline.stagesVisited.push(phase);
+    }
     switch (e.type) {
       case 'command_sent':
         timeline.commandsSent++;
@@ -63,12 +72,6 @@ export function traceMetrics(meta: ControlSessionMeta, events: ControlTraceEvent
         agent = false;
         if (d.aborted) anomalies.push('主控回合被中止');
         break;
-      case 'factory_phase_change': {
-        factory = d.active === true;
-        const phase = (d.task as { phase: string }).phase;
-        if (timeline.stagesVisited.at(-1) !== phase) timeline.stagesVisited.push(phase);
-        break;
-      }
       case 'turn_end':
         main = addUsageTotals(main, { ...d, turns: 1 });
         if (d.stopReason === 'error') anomalies.push(`模型请求失败：${d.errorMessage ?? e.seq}`);
@@ -110,12 +113,14 @@ export function traceMetrics(meta: ControlSessionMeta, events: ControlTraceEvent
         }
         break;
       }
+      case 'swarm_dispatched':
       case 'warp_dispatched': {
         const taskId = String(d.taskId);
         pendingWorkers.add(taskId);
         workers.set(taskId, { name: String(d.name), taskId, mode: String(d.mode), status: 'dispatched' });
         break;
       }
+      case 'swarm_reported':
       case 'warp_reported': {
         const w = d as unknown as WarpReportedEvent;
         pendingWorkers.delete(w.taskId);
@@ -131,6 +136,7 @@ export function traceMetrics(meta: ControlSessionMeta, events: ControlTraceEvent
         if (w.status === '失败' || w.status === '已中止') anomalies.push(`成员 ${w.name} ${w.status}`);
         break;
       }
+      case 'swarm_aborted':
       case 'warp_aborted': {
         const id = String(d.taskId);
         pendingWorkers.delete(id);

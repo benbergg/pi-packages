@@ -1,4 +1,35 @@
-import type { OpenResearchTeam, ResearchJob, ResearchKey, ResearchOutcome } from '../../pi-protocol/index.ts';
+import { type OpenFactoryTeam, type OpenResearchTeam, type ResearchJob, type ResearchKey, type ResearchOutcome } from 'pi-protocol';
+import type { ExpertId, ExpertStage, ExpertOutcome } from 'pi-protocol';
+
+export function factoryProgress(task: string, member: ExpertId, stage: ExpertStage, state: ExpertOutcome | 'running', count: number) {
+  const label = { running: '进行中', completed: '已完成', failed: '失败', cancelled: '已取消' };
+  return `Factory ${task} · ${member} ${stage === 'proposal' ? '独立提案' : '交叉质疑'} · ${label[state]} · ${count}/4`;
+}
+
+// SDK members have no room, socket or PID. Only verified stage completions release the next stage.
+export const openFactoryTeam: OpenFactoryTeam = (task, attempt, progress) => {
+  const done = new Set<string>();
+  let active: string | undefined;
+  let closed = false;
+  return {
+    start(member, stage) {
+      const key = `${stage}:${member}`;
+      if (closed || active || done.has(key)) throw new Error('专家尝试不再可调度');
+      if (stage === 'challenge' && !(done.has('proposal:A') && done.has('proposal:B')))
+        throw new Error('专家提案依赖尚未汇合');
+      active = key;
+      progress(factoryProgress(task, member, stage, 'running', done.size));
+    },
+    finish(id, member, stage, outcome) {
+      if (id !== attempt || active !== `${stage}:${member}`) throw new Error('专家尝试不匹配');
+      if (outcome === 'completed') done.add(active);
+      else closed = true;
+      active = undefined;
+      progress(factoryProgress(task, member, stage, outcome, done.size));
+    },
+  };
+};
+
 
 type Entry = {
   job: ResearchJob;

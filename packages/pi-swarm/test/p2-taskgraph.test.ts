@@ -3,10 +3,11 @@ import { EventEmitter } from 'node:events';
 
 import { test } from 'node:test';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { PI_EVENTS, type WarpPolicySnapshot } from '../../pi-protocol/index.ts';
-import type { launchWorker } from '../src/launcher.ts';
+import { PI_EVENTS, type WarpPolicySnapshot } from 'pi-protocol';
+import type { launchWorker } from 'pi-runtime/launcher';
 import type { Job } from '../src/protocol.ts';
-import { contact, listen, registerTeam } from '../src/team.ts';
+import { contact, listen } from '../src/protocol.ts';
+import { registerTeam } from '../src/tools.ts';
 import { fixture } from './fixture.ts';
 
 function makeHarness(cwd: string) {

@@ -7,19 +7,8 @@ import { join } from 'node:path';
 
 export const WARP_IPC_PROTOCOL_VERSION = 1;
 
-export interface WarpControlEndpoint {
-  host: string;
-  port: number;
-}
-
-export interface WarpInstanceRecord {
-  protocol_version: number;
-  instance_id: string;
-  pid: number;
-  channel: string;
-  endpoint?: WarpControlEndpoint | null;
-  credential_broker?: { socket_path: string } | null;
-}
+import type { WarpInstanceRecord } from 'pi-protocol';
+export type { WarpControlEndpoint, WarpInstanceRecord, WarpSurfaceHandle } from 'pi-protocol';
 
 export type WarpTargetRef = { type: 'id'; id: string } | { type: 'active' };
 
@@ -49,14 +38,6 @@ export interface WarpCreateTabParams {
   title?: string;
   color?: string;
   target?: WarpTargetSelector;
-}
-
-export interface WarpSurfaceHandle {
-  kind: 'pane' | 'tab';
-  instance: WarpInstanceRecord;
-  discoveryDir: string;
-  tabId?: string;
-  paneId?: string;
 }
 
 export interface WarpIpcOptions {

@@ -4,14 +4,8 @@ import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-export interface Worktree {
-  directory: string;
-  branch: string;
-}
-
-export type Workspace = { directory: string; mode: 'shared' } |
-  (Worktree & { mode: 'worktree'; baseSha: string });
-
+import type { Worktree, Workspace } from 'pi-protocol';
+export type { Worktree, Workspace } from 'pi-protocol';
 const run = promisify(execFile);
 
 async function gitAsync(cwd: string, ...args: string[]) {

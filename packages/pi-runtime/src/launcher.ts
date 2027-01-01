@@ -23,8 +23,11 @@ import {
   THINKING_LEVELS,
   type LaunchMode,
   type ThinkingLevel,
-} from '../../pi-protocol/index.ts';
-import type { Workspace } from './worktrees.ts';
+} from 'pi-protocol';
+import type { Workspace } from 'pi-protocol';
+import { once } from 'node:events';
+import { openSync, closeSync } from 'node:fs';
+import { resolveSocketPath } from './uds.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -189,7 +192,7 @@ export async function launchHeadlessWorker(
   signal?: AbortSignal,
   options?: LaunchOptions,
 ): Promise<void> {
-  const socket = join(room, `${name}.sock`);
+  const socket = resolveSocketPath(room, name, 'pi-team');
   const logPath = workerLogPath(room, name);
   const logStream = createWriteStream(logPath, { flags: 'a' });
   const command = options?.command ?? process.env.PI_WARP_PI_BIN ?? 'pi';
@@ -254,18 +257,11 @@ export async function closeWorkerSurface(room: string, name: string): Promise<bo
   if (!surface) return false;
   workerSurfaces.delete(key);
   try {
-    if (surface.kind === 'pane' && surface.paneId) {
-      await closeWarpPane(surface.discoveryDir, surface.instance, surface.paneId, surface.tabId);
-      return true;
-    }
-    if (surface.kind === 'tab' && surface.tabId) {
-      await closeWarpTab(surface.discoveryDir, surface.instance, surface.tabId);
-      return true;
-    }
+    await closeSurface(surface);
+    return true;
   } catch {
     return false;
   }
-  return false;
 }
 
 const SURFACE_STATUS_META: Record<WorkerSurfaceStatus, { label: string; color: string }> = {
@@ -301,20 +297,55 @@ export async function updateWorkerSurfaceStatus(
   return false;
 }
 
-function buildInteractivePiCommand(
-  name: string,
-  workspace: Workspace,
-  options?: Pick<LaunchOptions, 'command' | 'model' | 'provider' | 'thinking'>,
-): string {
-  const bin = options?.command ?? process.env.PI_WARP_PI_BIN ?? 'pi';
-  const check = workspace.mode === 'worktree' ? `test "$(git symbolic-ref HEAD)" = 'refs/heads/${workspace.branch}' && ` : '';
-  const { model, provider, thinking } = resolveWorkerModelConfig(options);
-  const extraFlags: string[] = [];
-  if (provider) extraFlags.push('--provider', shellQuote(provider));
-  if (model) extraFlags.push('--model', shellQuote(model));
-  if (thinking) extraFlags.push('--thinking', shellQuote(thinking));
-  const extra = extraFlags.length ? ` ${extraFlags.join(' ')}` : '';
-  return `${check}${shellQuote(bin)} --name ${shellQuote(name)}${extra}`;
+type InteractiveOptions = Pick<LaunchOptions, 'tabId' | 'splitDirection' | 'focus' | 'discoveryDir' | 'tabDir' | 'scheme' | 'disableIpc'>;
+
+async function openInteractive(mode: 'tab' | 'split', params: {
+  cwd: string; env: Record<string, string>; commands: string[]; title: string;
+}, opts: InteractiveOptions, worker: boolean) {
+  const useIpc = mode === 'split' || !(opts.disableIpc || opts.tabDir || opts.scheme);
+  const found = useIpc && await discoverWarpInstance({ discoveryDir: opts.discoveryDir });
+  if (!found) {
+    if (mode === 'tab') return;
+    if (worker) throw new Error('未检测到运行中的 Warp local-control 实例，无法以 split 模式启动（请在 Warp 设置中启用 Scripting / Local Control，或改用 headless / tab 模式）');
+    throw Error('Split 需要 Warp Local Control');
+  }
+  const base = { ...params, focus: opts.focus ?? false };
+  let tab: string | undefined;
+  if (mode === 'split') {
+    tab = resolveTargetTabId(opts.tabId);
+    if (!tab) {
+      const target = getActiveWarpTarget(found.dir, found.instance);
+      tab = (await (worker ? target.catch(() => undefined) : target))?.tabId;
+    }
+  }
+  const result = mode === 'split'
+    ? await splitWarpPane(found.dir, found.instance, {
+        ...base, direction: opts.splitDirection ?? 'right',
+        target: tab ? { tab: { type: 'id', id: tab } } : undefined,
+      })
+    : await createWarpTab(found.dir, found.instance, { ...base, color: 'cyan' });
+  return {
+    kind: mode === 'split' ? 'pane' : 'tab', discoveryDir: found.dir, instance: found.instance,
+    tabId: result.tabId ?? tab, paneId: result.paneId,
+  } satisfies WarpSurfaceHandle;
+}
+
+async function openTabConfig(prefix: string, title: string, directory: string, command: string, options?: InteractiveOptions) {
+  const { tabDir, scheme } = resolveTabLaunchConfig(options);
+  mkdirSync(tabDir, { recursive: true });
+  const id = `${prefix}-${randomUUID()}`;
+  const file = join(tabDir, `${id}.toml`);
+  writeFileSync(file, renderTabConfig({
+    name: id, title,
+    panes: [{ id: 'main', type: 'terminal', directory, commands: [command], isFocused: options ? true : undefined }],
+  }), { flag: 'wx', mode: 0o600 });
+  try {
+    await execFileAsync('open', [`${scheme}://tab_config/${id}`]);
+  } catch (error) {
+    unlinkSync(file);
+    throw error;
+  }
+  return () => unlinkSync(file);
 }
 
 export async function launchSplitWorker(
@@ -325,53 +356,7 @@ export async function launchSplitWorker(
   signal?: AbortSignal,
   options?: LaunchOptions,
 ): Promise<void> {
-  const found = await discoverWarpInstance({ discoveryDir: options?.discoveryDir });
-  if (!found) {
-    throw new Error('未检测到运行中的 Warp local-control 实例，无法以 split 模式启动（请在 Warp 设置中启用 Scripting / Local Control，或改用 headless / tab 模式）');
-  }
-  const socket = join(room, `${name}.sock`);
-  const command = buildInteractivePiCommand(name, workspace, options);
-  const explicitTabId = resolveTargetTabId(options?.tabId);
-  const resolvedTabId = explicitTabId
-    ?? (await getActiveWarpTarget(found.dir, found.instance).catch(() => undefined))?.tabId;
-  const target: WarpTargetSelector | undefined = resolvedTabId
-    ? { tab: { type: 'id', id: resolvedTabId } }
-    : undefined;
-  const created = await splitWarpPane(found.dir, found.instance, {
-    direction: options?.splitDirection ?? 'right',
-    cwd: workspace.directory,
-    env: {
-      PI_WARP_MEMBER: `${room}/${name}`,
-      PI_WARP_MANAGED: guarded ? '1' : '0',
-    },
-    commands: [command],
-    focus: options?.focus ?? false,
-    title: `${name} · starting`,
-    ...(target ? { target } : {}),
-  });
-  const handle: WarpSurfaceHandle = {
-    kind: 'pane',
-    instance: found.instance,
-    discoveryDir: found.dir,
-    tabId: created.tabId ?? resolvedTabId,
-    paneId: created.paneId,
-  };
-  const key = processKey(room, name);
-  workerSurfaces.set(key, handle);
-  const deadline = Date.now() + (options?.timeoutMs ?? 30_000);
-  try {
-    while (Date.now() < deadline) {
-      if (existsSync(socket)) {
-        await updateWorkerSurfaceStatus(room, name, 'idle');
-        return;
-      }
-      await delay(50, undefined, { signal });
-    }
-    throw new Error(`等待分屏成员 ${socket} 超时`);
-  } catch (error) {
-    await closeWorkerSurface(room, name);
-    throw error;
-  }
+  return launchInteractiveWorker('split', room, name, workspace, guarded, signal, options);
 }
 
 export async function launchTabWorker(
@@ -382,81 +367,67 @@ export async function launchTabWorker(
   signal?: AbortSignal,
   options?: LaunchOptions,
 ): Promise<void> {
-  const socket = join(room, `${name}.sock`);
-  const canTryIpc = !options?.disableIpc && !options?.tabDir && !options?.scheme;
-  if (canTryIpc) {
-    const found = await discoverWarpInstance({ discoveryDir: options?.discoveryDir });
-    if (found) {
-      const command = buildInteractivePiCommand(name, workspace, options);
-      const created = await createWarpTab(found.dir, found.instance, {
-        cwd: workspace.directory,
-        env: {
-          PI_WARP_MEMBER: `${room}/${name}`,
-          PI_WARP_MANAGED: guarded ? '1' : '0',
-        },
-        commands: [command],
-        focus: options?.focus ?? false,
-        title: `${name} · starting`,
-        color: 'cyan',
-      });
-      workerSurfaces.set(processKey(room, name), {
-        kind: 'tab',
-        instance: found.instance,
-        discoveryDir: found.dir,
-        tabId: created.tabId,
-        paneId: created.paneId,
-      });
-      const deadline = Date.now() + (options?.timeoutMs ?? 30_000);
-      try {
-        while (Date.now() < deadline) {
-          if (existsSync(socket)) {
-            await updateWorkerSurfaceStatus(room, name, 'idle');
-            return;
-          }
-          await delay(50, undefined, { signal });
+  return launchInteractiveWorker('tab', room, name, workspace, guarded, signal, options);
+}
+
+async function launchInteractiveWorker(
+  mode: 'split' | 'tab', room: string, name: string, workspace: Workspace,
+  guarded: boolean, signal?: AbortSignal, options: LaunchOptions = {},
+) {
+  const socket = resolveSocketPath(room, name, 'pi-team');
+  const directory = workspace.directory;
+  const check = workspace.mode === 'worktree' ? `test "$(git symbolic-ref HEAD)" = 'refs/heads/${workspace.branch}' && ` : '';
+  const bin = options.command ?? process.env.PI_WARP_PI_BIN ?? 'pi';
+  const flags = buildPiArgs(name, mode, options).map((arg, i) => i % 2 ? shellQuote(arg) : arg).join(' ');
+  const handle = await openInteractive(mode, {
+    cwd: directory, title: `${name} · starting`, commands: [`${check}${shellQuote(bin)} ${flags}`],
+    env: { PI_WARP_MEMBER: `${room}/${name}`, PI_WARP_MANAGED: guarded ? '1' : '0' },
+  }, options, true);
+  if (handle) {
+    workerSurfaces.set(processKey(room, name), handle);
+    const deadline = Date.now() + (options.timeoutMs ?? 30_000);
+    try {
+      while (Date.now() < deadline) {
+        if (existsSync(socket)) {
+          await updateWorkerSurfaceStatus(room, name, 'idle');
+          return;
         }
-        throw new Error(`等待 Warp Tab 成员 ${socket} 超时`);
-      } catch (error) {
-        await closeWorkerSurface(room, name);
-        throw error;
+        await delay(50, undefined, { signal });
       }
+      throw new Error(`等待${mode === 'split' ? '分屏' : ' Warp Tab '}成员 ${socket} 超时`);
+    } catch (error) {
+      await closeWorkerSurface(room, name);
+      throw error;
     }
   }
-
-  const { tabDir, scheme } = resolveTabLaunchConfig(options);
-  mkdirSync(tabDir, { recursive: true });
-  const id = `pi-team-${randomUUID()}`;
-  const file = join(tabDir, `${id}.toml`);
-  const directory = workspace.directory;
   if (/\{\{[^{}]+\}\}/.test(directory)) throw new Error('目录含 Warp 模板变量，无法生成固定入口');
   const quoted = shellQuote(directory);
-  const check = workspace.mode === 'worktree' ? `test "$(git symbolic-ref HEAD)" = 'refs/heads/${workspace.branch}' && ` : '';
-  const { model, provider, thinking } = resolveWorkerModelConfig(options);
-  const extraFlags: string[] = [];
-  if (provider) extraFlags.push('--provider', shellQuote(provider));
-  if (model) extraFlags.push('--model', shellQuote(model));
-  if (thinking) extraFlags.push('--thinking', shellQuote(thinking));
-  const extra = extraFlags.length ? ` ${extraFlags.join(' ')}` : '';
-  const command = `cd -- ${quoted} && ${check}PI_WARP_MEMBER=${room}/${name} PI_WARP_MANAGED=${guarded ? 1 : 0} pi --name ${name}${extra}`;
-  writeFileSync(file, renderTabConfig({
-    name: id,
-    title: name,
-    panes: [{ id: 'main', type: 'terminal', directory, commands: [command], isFocused: true }],
-  }), { flag: 'wx' });
+  const command = `cd -- ${quoted} && ${check}PI_WARP_MEMBER=${shellQuote(`${room}/${name}`)} PI_WARP_MANAGED=${guarded ? 1 : 0} pi ${flags}`;
+  const cleanup = await openTabConfig('pi-team', name, directory, command, options);
   const maxChecks = Math.max(1, Math.ceil((options?.timeoutMs ?? 30_000) / 250));
   try {
-    await execFileAsync('open', [`${scheme}://tab_config/${id}`]);
     for (let i = 0; i < maxChecks; i++) {
       await delay(250, undefined, { signal });
       if (existsSync(socket)) return;
     }
     throw new Error(`等待 ${socket} 超时，请查看 Warp Tab的启动或信任提示`);
   } finally {
-    try { unlinkSync(file); } catch { /* ignore */ }
+    try { cleanup(); } catch { /* ignore */ }
   }
 }
 
 export async function launchWorker(
+  room: string,
+  name: string,
+  workspace: Workspace,
+  guarded: boolean,
+  signal?: AbortSignal,
+  options?: LaunchOptions,
+): Promise<void> {
+  return launchSurface({ lifecycle: 'managed', room, name, workspace, guarded, signal, options });
+}
+
+async function launchManaged(
   room: string,
   name: string,
   workspace: Workspace,
@@ -544,4 +515,74 @@ export async function attachWorker(
     try { unlinkSync(file); } catch { /* ignore */ }
   }
   return { tabTitle, directory, ...(hasLog ? { logPath } : {}) };
+}
+
+interface DetachedSpec {
+  lifecycle: 'detached-fifo';
+  cwd: string;
+  sessionId: string;
+  sessionDir: string;
+  mode: LaunchMode;
+  bin: string;
+  args: string[];
+  env: Record<string, string>;
+  options: Pick<LaunchOptions, 'tabId' | 'splitDirection' | 'focus'>;
+}
+interface ManagedSpec {
+  lifecycle: 'managed';
+  room: string;
+  name: string;
+  workspace: Workspace;
+  guarded: boolean;
+  signal?: AbortSignal;
+  options?: LaunchOptions;
+}
+
+interface SurfaceResult { child?: ChildProcess; surface?: WarpSurfaceHandle; cleanup?: () => void }
+export function launchSurface(spec: ManagedSpec): Promise<void>;
+export function launchSurface(spec: DetachedSpec): Promise<SurfaceResult>;
+export async function launchSurface(spec: ManagedSpec | DetachedSpec): Promise<void | SurfaceResult> {
+  if (spec.lifecycle === 'managed') {
+    return launchManaged(spec.room, spec.name, spec.workspace, spec.guarded, spec.signal, spec.options);
+  }
+  const { cwd, sessionId, sessionDir, mode, bin, args, env, options: opts } = spec;
+  if (mode === 'headless') {
+    // RPC exits on stdin EOF. The child owns both ends of an unlinked FIFO;
+    // it survives the short-lived CLI without a helper process or a pipe to the parent.
+    const fifo = join(sessionDir, 'rpc-input');
+    await execFileAsync('mkfifo', ['-m', '600', fifo]);
+    const input = openSync(fifo, 'r+');
+    unlinkSync(fifo);
+    try {
+      const output = openSync(join(sessionDir, 'pi.log'), 'a', 0o600);
+      try {
+        const child = spawn(bin, args, {
+          cwd,
+          env: { ...process.env, ...env },
+          detached: true,
+          stdio: [input, output, output],
+        });
+        await once(child, 'spawn');
+        child.unref();
+        return { child };
+      } finally {
+        closeSync(output);
+      }
+    } finally {
+      closeSync(input);
+    }
+  }
+  const commands = [[bin, ...args].map(shellQuote).join(' ')];
+  const title = `ctl:${sessionId}`;
+  const surface = await openInteractive(mode, { cwd, env, commands, title }, opts, false);
+  if (surface) return { surface };
+  const prefix = Object.entries(env)
+    .map(([k, v]) => `${k}=${shellQuote(v)}`)
+    .join(' ');
+  return { cleanup: await openTabConfig('pi-ctl', title, cwd, `${prefix} ${commands[0]}`) };
+}
+export async function closeSurface(s: WarpSurfaceHandle) {
+  if (s.kind === 'pane' && s.paneId) await closeWarpPane(s.discoveryDir, s.instance, s.paneId, s.tabId);
+  else if (s.kind === 'tab' && s.tabId) await closeWarpTab(s.discoveryDir, s.instance, s.tabId);
+  else throw Error('Warp 未提供目标 ID');
 }

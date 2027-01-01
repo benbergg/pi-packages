@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import * as c from './control-client.ts';
-import { brief, controlPanel } from './control-ui.ts';
-import type { ControlLaunchMode, ControlSessionMeta, ControlStatusResponse } from './types.ts';
+import * as c from '../core/client.ts';
+import { brief, controlPanel } from './panel.ts';
+import type { ControlLaunchMode, ControlSessionMeta, ControlStatusResponse } from '../types.ts';
 
 export type TrackedState = 'starting' | 'working' | 'needs_approval' | 'done' | 'error' | 'stopped';
 interface Delegation {
@@ -30,8 +30,11 @@ const refreshEvents = new Set([
   'agent_start',
   'agent_settled',
   'factory_phase_change',
+  'swarm_dispatched',
   'warp_dispatched',
+  'swarm_aborted',
   'warp_aborted',
+  'swarm_reported',
   'warp_reported',
   'ui_prompt_open',
   'ui_prompt_resolved',

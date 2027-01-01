@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import * as ctl from './control-client.ts';
-import type { ControlEvaluationReport, Reply } from './types.ts';
+import * as ctl from '../core/client.ts';
+import type { ControlEvaluationReport, Reply } from '../types.ts';
 export interface Scenario extends Pick<
   ctl.StartOptions,
   'model' | 'provider' | 'mode' | 'policy' | 'profile' | 'thinking' | 'extensions'

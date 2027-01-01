@@ -1,9 +1,9 @@
 import type { ExtensionAPI, ExtensionUIContext } from '@earendil-works/pi-coding-agent';
 import { wrapTextWithAnsi } from '@earendil-works/pi-tui';
-import * as c from './control-client.ts';
-import type { ControlMonitor } from './control-monitor.ts';
-import { brief, sessionLine, sortedSessions } from './control-ui.ts';
-import type { PendingUiPrompt, Reply } from './types.ts';
+import * as c from '../core/client.ts';
+import type { ControlMonitor } from './monitor.ts';
+import { brief, sessionLine, sortedSessions } from './panel.ts';
+import type { PendingUiPrompt, Reply } from '../types.ts';
 
 const actions = {
   approve: '审批',

@@ -2,9 +2,10 @@
   "name": "pi-packages",
   "private": true,
   "workspaces": ["packages/*"],
+  "piDomainObservers": ["pi-factory/observer"],
   "scripts": {
-    "check": "tsc --noEmit",
-    "test": "node --test packages/*/test/*.test.ts && npm --prefix packages/pi-plan test && npm --prefix packages/pi-wiki test"
+    "check": "node scripts/check-package-boundaries.mjs && tsc --noEmit",
+    "test": "node --test packages/*/test/*.test.ts && npm --prefix packages/pi-wiki test && npm --prefix packages/pi-minimax-code test && npm --prefix packages/pi-model-usage test"
   },
   "devDependencies": {
     "@types/node": "^24",

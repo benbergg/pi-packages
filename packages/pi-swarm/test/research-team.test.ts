@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
-import { openResearchTeam } from '../src/research-team.ts';
+import { openResearchTeam } from '../src/in-memory-teams.ts';
 
 const a = { taskId: 'a', attempt: 1, dependsOn: [] };
 const b = { taskId: 'b', attempt: 1, dependsOn: [{ taskId: 'a', attempt: 1 }] };

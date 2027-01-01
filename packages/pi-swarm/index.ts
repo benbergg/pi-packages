@@ -1,14 +1,12 @@
 import fs from 'node:fs';
-import { PI_EVENTS } from '../pi-protocol/index.ts';
-import { registerControlServer } from './src/control-server.ts';
-import { registerTeam } from './src/team.ts';
+import { registerTeam } from './src/tools.ts';
 import os from 'node:os';
 import path from 'node:path';
 import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
-import { renderTabConfig, validateTabConfig, type TabConfig } from './src/tabconfig.ts';
+import { renderTabConfig, validateTabConfig, type TabConfig } from 'pi-runtime/tabconfig';
 import { parseWorktrees } from './src/worktrees.ts';
-import { buildReopenConfig, buildRepoConfig, buildWorktreeConfig, repoFileName, WORKTREE_FILE } from './src/templates.ts';
-import { listManagedTabConfigs, removeManagedTabConfig, resolveReopenFile, tabConfigsDir, writeTabConfig } from './src/install.ts';
+import { buildReopenConfig, buildRepoConfig, buildWorktreeConfig, repoFileName, WORKTREE_FILE } from 'pi-runtime/templates';
+import { listManagedTabConfigs, removeManagedTabConfig, resolveReopenFile, tabConfigsDir, writeTabConfig } from 'pi-runtime/install';
 
 const USAGE = '用法：/warp-tab [repo [目录]|worktree|reopen|list|remove <文件名或 name>] [--force]';
 
@@ -57,9 +55,7 @@ async function reopen(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<v
 }
 
 export default function register(pi: ExtensionAPI) {
-  const teamHooks = registerTeam(pi);
-  pi.events?.on?.(PI_EVENTS.TEAM_CONTROL, slot => Object.assign(slot as object, { hooks: teamHooks }));
-  registerControlServer(pi, teamHooks); // Legacy /warp-ctl sessions keep their original protocol.
+  registerTeam(pi);
   pi.registerCommand('warp-tab', {
     description: '生成 Warp 仓库入口、新建工作树模板或重开已有工作树（reopen）',
     getArgumentCompletions: prefix => {

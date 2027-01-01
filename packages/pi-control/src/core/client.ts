@@ -1,9 +1,9 @@
 import { get, type IncomingMessage } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { controlRequest } from '../../pi-swarm/src/control-client.ts';
+import { controlRequest } from 'pi-runtime/uds';
 import {
   validateSessionId,
   controlRootDir,
@@ -18,9 +18,9 @@ import {
   type WaitUntil,
   type ControlMessageSummary,
   type ControlEvaluationReport,
-} from './types.ts';
-import { openSurface, closeSurface, type LaunchOptions } from './warp-surface.ts';
-import { evaluateSessionDir, saveEvaluationReport, compareEvaluations } from './eval.ts';
+} from '../types.ts';
+import { openSurface, closeSurface, type LaunchOptions } from '../warp-surface.ts';
+import { evaluateSessionDir, saveEvaluationReport, compareEvaluations } from '../eval/eval.ts';
 export interface ClientOptions {
   controlDir?: string;
   timeoutMs?: number;
@@ -31,14 +31,10 @@ export interface StartOptions extends LaunchOptions, ClientOptions {
   cwd?: string;
   mode?: ControlLaunchMode;
   policy?: ControlAutoPolicy;
+  tags?: string[];
 }
-export function loadSessionMeta(id: string, dir?: string): ControlSessionMeta {
-  const sessionDir = join(controlRootDir(dir), validateSessionId(id));
-  const m = JSON.parse(readFileSync(join(sessionDir, 'meta.json'), 'utf8'));
-  if (existsSync(join(sessionDir, 'surface.json')))
-    m.surface = JSON.parse(readFileSync(join(sessionDir, 'surface.json'), 'utf8'));
-  return m;
-}
+import { loadSessionMeta, saveSessionFile } from './session-store.ts';
+export { loadSessionMeta };
 export async function startControlSession(opts: StartOptions = {}) {
   const sessionId = validateSessionId(opts.sessionId ?? `ctl-${randomUUID().slice(0, 8)}`),
     root = controlRootDir(opts.controlDir),
@@ -58,12 +54,13 @@ export async function startControlSession(opts: StartOptions = {}) {
       eventsPath: join(sessionDir, 'events.jsonl'),
       socketPath,
       policy: opts.policy,
+      tags: opts.tags,
     };
-  writeFileSync(join(sessionDir, 'meta.json'), JSON.stringify(meta), { mode: 0o600 });
+  saveSessionFile(sessionDir, 'meta.json', meta);
   const launch = await openSurface(meta, opts);
   try {
     if (launch.surface)
-      writeFileSync(join(sessionDir, 'surface.json'), JSON.stringify(launch.surface), { mode: 0o600 });
+      saveSessionFile(sessionDir, 'surface.json', launch.surface);
     const end = Date.now() + (opts.timeoutMs ?? 30000);
     while (Date.now() < end) {
       if (launch.child?.exitCode != null || launch.child?.signalCode)
@@ -203,11 +200,8 @@ export async function waitForControl(
 ) {
   const until = o.until ?? 'settled',
     deadline = Date.now() + (o.timeoutMs ?? 120000);
-  if (
-    !['settled', 'idle', 'prompt', 'workers-done', 'factory-done'].includes(until) &&
-    !/^factory-phase:.+/.test(until)
-  )
-    throw Error('未知等待条件：' + until);
+  const domainWait = !['settled', 'idle', 'prompt', 'workers-done'].includes(until);
+  const path = domainWait ? '/status?until=' + encodeURIComponent(until) : '/status';
   let baseline = o.sinceSeq;
   let activity = false,
     last: ControlStatusResponse | undefined;
@@ -215,7 +209,7 @@ export async function waitForControl(
     o.signal?.throwIfAborted();
     let s: ControlStatusResponse;
     try {
-      s = last = await getControlStatus(id, { ...o, timeoutMs: Math.max(1, deadline - Date.now()) });
+      s = last = await req<ControlStatusResponse>(id, path, { ...o, timeoutMs: Math.max(1, deadline - Date.now()) });
     } catch (e) {
       if (!o.signal?.aborted && Date.now() >= deadline) throw new ControlWaitTimeoutError(until, last);
       throw e;
@@ -226,10 +220,8 @@ export async function waitForControl(
     activity ||= s.busy || s.eventCount > baseline;
     if (!s.busy && !pending && (until === 'idle' || (until === 'settled' && activity)))
       return { reason: 'idle', status: s };
-    if (until === 'factory-done' && s.factory.available && s.factory.task && !s.factory.active && !pending)
-      return { reason: until, status: s };
-    if (until.startsWith('factory-phase:') && s.factory.task?.phase === until.slice(14))
-      return { reason: until, status: s };
+    if (s.waitMatched) return { reason: until, status: s };
+    if (domainWait && s.waitMatched === undefined) throw Error('目标控制面不支持领域等待');
     if (until === 'workers-done' && (s.team?.pendingAssignments ?? 0) === 0)
       return { reason: until, status: s };
     await delay(Math.min(o.pollMs ?? 150, Math.max(0, deadline - Date.now())), undefined, {

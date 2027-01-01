@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { requireModel, selectModels } from '../src/models.ts';
-import type { QuotaSnapshot, QuotaWindow } from '../../pi-protocol/index.ts';
+import type { QuotaSnapshot, QuotaWindow } from 'pi-protocol';
 
 const codex = 'openai-codex', mini = 'minimax-code';
 const model = (provider: string, id: string) => ({ provider, id, contextWindow: 128000 });

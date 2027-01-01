@@ -1,9 +1,9 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type, type Static } from 'typebox';
-import * as c from './control-client.ts';
-import { registerControlMonitor, type ControlMonitor } from './control-monitor.ts';
-import type { ControlStatusResponse, WaitUntil } from './types.ts';
-import { THINKING_LEVELS } from '../../pi-protocol/index.ts';
+import * as c from '../core/client.ts';
+import { registerControlMonitor, type ControlMonitor } from '../ui/monitor.ts';
+import type { ControlStatusResponse, WaitUntil } from '../types.ts';
+import { THINKING_LEVELS } from 'pi-protocol';
 const str = Type.Optional(Type.String()),
   bool = Type.Optional(Type.Boolean()),
   num = Type.Optional(Type.Integer({ minimum: 0 }));
@@ -35,6 +35,7 @@ const parameters = Type.Object({
   mode: Type.Optional(Type.Union([Type.Literal('headless'), Type.Literal('tab'), Type.Literal('split')])),
   tabId: str,
   extensions: strings,
+  tags: strings,
   provider: str,
   model: str,
   thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((x) => Type.Literal(x)))),
@@ -100,6 +101,8 @@ export async function toolAction(
       sessionId: s.sessionId,
       reason,
       busy: s.busy,
+      domains: s.domains,
+      tags: s.tags,
       phase: s.factory.task?.phase,
       used: s.factory.task?.used,
       budget: s.factory.task?.budget,

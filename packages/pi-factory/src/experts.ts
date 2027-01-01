@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { Type, type Static } from 'typebox';
-import type { ExpertId, ExpertStage, OpenFactoryTeam } from '../../pi-protocol/index.ts';
+import type { ExpertId, ExpertStage, OpenFactoryTeam } from 'pi-protocol';
 import { permitted, type Scope } from './git.ts';
 import { decode } from './plan.ts';
 import { baselineReader, inspections, rangeHelp } from './research.ts';
-import type { ModelCandidate, OpenResearchTeam, ResearchKey } from '../../pi-protocol/index.ts';
+import type { ModelCandidate, OpenResearchTeam, ResearchKey } from 'pi-protocol';
 
 export type Panel = { second: string; send: string[]; focus?: { A: string; B: string } };
 export type PanelHost = {
