@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type, type Static } from 'typebox';
 import * as c from './control-client.ts';
+import { registerControlMonitor, type ControlMonitor } from './control-monitor.ts';
 import type { ControlStatusResponse, WaitUntil } from './types.ts';
 import { THINKING_LEVELS } from '../../pi-protocol/index.ts';
 const str = Type.Optional(Type.String()),
@@ -27,6 +28,7 @@ const parameters = Type.Object({
     ],
   }),
   name: str,
+  label: str,
   sessionId: str,
   cwd: str,
   profile: Type.Optional(Type.Literal('factory')),
@@ -63,18 +65,33 @@ const parameters = Type.Object({
   closeSurface: bool,
   deliverAs: Type.Optional(Type.Union([Type.Literal('steer'), Type.Literal('followUp')])),
 });
-export async function toolAction(p: Static<typeof parameters>, options: c.ClientOptions = {}) {
+export async function toolAction(
+  p: Static<typeof parameters>,
+  options: c.ClientOptions = {},
+  monitor?: ControlMonitor,
+) {
   const o = { ...options, timeoutMs: p.timeoutMs ?? options.timeoutMs };
   if (p.action === 'start') {
     const { meta } = await c.startControlSession({ ...p, ...o, sessionId: p.name ?? p.sessionId });
+    monitor?.attach(meta, p.label, 0);
     return { sessionId: meta.sessionId, mode: meta.launchMode, cwd: meta.cwd };
   }
   if (p.action === 'list')
-    return (await c.listControlSessions(o)).map((s) => ({
-      sessionId: s.sessionId,
-      alive: s.alive,
-      cwd: s.meta.cwd,
-    }));
+    return Promise.all(
+      (await c.listControlSessions(o)).map(async ({ sessionId, alive, meta }) => {
+        const s = monitor?.tracked.get(sessionId);
+        const status = s?.status ?? (await c.getControlStatus(sessionId, o));
+        return {
+          sessionId,
+          alive,
+          cwd: meta.cwd,
+          tracked: !!s,
+          label: s?.label,
+          state: s?.state,
+          pendingPromptsCount: status.pendingPrompts.length,
+        };
+      }),
+    );
   const id = p.sessionId;
   if (!id) throw Error('需要 sessionId');
   async function summary(s: ControlStatusResponse, reason?: string) {
@@ -105,7 +122,10 @@ export async function toolAction(p: Static<typeof parameters>, options: c.Client
       return summary(await c.getControlStatus(id, o));
     case 'send': {
       if (!p.message) throw Error('需要 message');
+      if (monitor && c.loadSessionMeta(id, o.controlDir).pid === process.pid)
+        throw Error('不能向主控自身派发任务');
       const sent = await c.sendControlCommand(id, { message: p.message, deliverAs: p.deliverAs }, o);
+      monitor?.delegated(id, p.message, sent.seq, p.label);
       if (!p.wait) return sent;
       const w = await c.waitForControl(id, { ...o, sinceSeq: sent.seq });
       return summary(w.status, w.reason);
@@ -115,6 +135,7 @@ export async function toolAction(p: Static<typeof parameters>, options: c.Client
       return summary(w.status, w.reason);
     }
     case 'respond':
+      if (monitor && !p.promptId) throw Error('请提供待响应弹窗的 promptId');
       return c.respondControlPrompt(id, p, o);
     case 'policy':
       return c.updateControlPolicy(id, p.policy ?? {}, o);
@@ -132,21 +153,25 @@ export async function toolAction(p: Static<typeof parameters>, options: c.Client
       return c.abortControlSession(id, o);
     case 'eval':
       return c.evalControlSession(id, { ...o, save: p.save });
-    case 'stop':
-      return c.stopControlSession(id, { ...o, closeSurface: p.closeSurface });
+    case 'stop': {
+      const result = await c.stopControlSession(id, { ...o, closeSurface: p.closeSurface });
+      monitor?.stopped(id);
+      return result;
+    }
     default:
       throw Error('未知 action');
   }
 }
 export function registerControlTool(pi: ExtensionAPI) {
+  const monitor = registerControlMonitor(pi);
   pi.registerTool({
     name: 'pi_control',
     label: 'Pi 控制台',
     description:
-      '启动与指挥本机 Pi；send(wait=true) 后按 pendingPrompts 的 id 和 1-based index 响应，默认不自动授权。',
+      '启动与指挥本机 Pi；send(wait=false) 完成或异常自动回报，待确认由人类 /ctl approve 处理。send(wait=true) 可查看 pendingPrompts；响应须核对 promptId 和 1-based index，不代签授权。',
     parameters,
     async execute(_id, p, signal) {
-      const result = await toolAction(p, { signal });
+      const result = await toolAction(p, { signal }, monitor);
       const text = JSON.stringify(result);
       return {
         content: [
@@ -159,4 +184,5 @@ export function registerControlTool(pi: ExtensionAPI) {
       };
     },
   });
+  return monitor;
 }

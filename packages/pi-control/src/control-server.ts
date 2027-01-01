@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { once } from 'node:events';
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
@@ -94,18 +94,33 @@ export function registerControlServer(pi: ExtensionAPI) {
       writeFileSync(file + '.tmp', JSON.stringify(meta, null, 2), { mode: 0o600 });
       renameSync(file + '.tmp', file);
     };
+    const streams = new Set<ServerResponse>();
+    const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     function log(type: string, data?: Record<string, unknown>) {
       const evt: ControlTraceEvent = { type, seq: ++seq, at: (lastEventAt = Date.now()), data };
       appendFileSync(meta.eventsPath, JSON.stringify(evt) + '\n', { mode: 0o600 });
+      if (streams.size) {
+        const trace = frame('trace', evt);
+        for (const stream of streams) stream.write(trace);
+      }
       return evt.seq;
     }
     const observe = factoryObserver(pi.events, meta, persist, log);
     const ui = installUiProxy(ctx.ui, () => meta.policy ?? {}, log, ctx.mode === 'tui');
-    function status(): ControlStatusResponse {
+    let lastBusy = false;
+    function activity() {
       const factory = observe(),
         idle = ctx.isIdle(),
         hasPendingMessages = ctx.hasPendingMessages(),
-        snap = team.hooks?.snapshot();
+        teamSnapshot = team.hooks?.snapshot();
+      const busy =
+        !idle || hasPendingMessages || (teamSnapshot?.pendingAssignments ?? 0) > 0 || factory.active;
+      if (streams.size && lastBusy !== busy) log('busy_change', { busy });
+      lastBusy = busy;
+      return { factory, idle, hasPendingMessages, team: teamSnapshot, busy };
+    }
+    function status(): ControlStatusResponse {
+      const current = activity();
       return {
         protocolVersion: 2,
         sessionId: meta.sessionId,
@@ -113,14 +128,10 @@ export function registerControlServer(pi: ExtensionAPI) {
         pid: process.pid,
         cwd: ctx.cwd,
         mode: ctx.mode,
-        idle,
-        hasPendingMessages,
-        busy: !idle || hasPendingMessages || (snap?.pendingAssignments ?? 0) > 0 || factory.active,
+        ...current,
         model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id },
         thinkingLevel: ctx.thinkingLevel,
         contextUsage: ctx.getContextUsage(),
-        team: snap,
-        factory,
         uiSnapshot: ui.snapshot,
         pendingPrompts: ui.prompts(),
         policy: meta.policy ?? {},
@@ -133,8 +144,24 @@ export function registerControlServer(pi: ExtensionAPI) {
         uptimeMs: Date.now() - meta.startedAt!,
       };
     }
-    async function route(req: IncomingMessage) {
-      const { pathname, searchParams: q } = new URL(req.url ?? '/', 'http://localhost');
+    function subscribe(req: IncomingMessage, res: ServerResponse, since: string | null) {
+      const snapshot = status();
+      const replay = since !== null && Number(since) < seq ? readTrace(meta.eventsPath) : [];
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+      res.write(frame('snapshot', snapshot));
+      for (const evt of replay) if (evt.seq > Number(since)) res.write(frame('trace', evt));
+      streams.add(res);
+      const ping = setInterval(() => res.write(': ping\n\n'), 15000).unref();
+      req.once('close', () => {
+        clearInterval(ping);
+        streams.delete(res);
+      });
+    }
+    async function route(req: IncomingMessage, { pathname, searchParams: q }: URL) {
       switch (`${req.method} ${pathname}`) {
         case 'GET /health':
           return { ok: true, protocolVersion: 2, sessionId: meta.sessionId, pid: process.pid };
@@ -228,7 +255,10 @@ export function registerControlServer(pi: ExtensionAPI) {
     }
     const server: Server = createServer(async (req, res) => {
       try {
-        const result = await route(req);
+        const url = new URL(req.url ?? '/', 'http://localhost');
+        if (req.method === 'GET' && url.pathname === '/stream')
+          return subscribe(req, res, url.searchParams.get('since'));
+        const result = await route(req, url);
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify(result));
       } catch (e) {
@@ -254,7 +284,7 @@ export function registerControlServer(pi: ExtensionAPI) {
           persist();
           log('session_start');
           ctx.ui.setStatus('pi-ctl', `ctl: ${meta.sessionId}`);
-          timer = setInterval(observe, 1000);
+          timer = setInterval(() => (streams.size ? activity() : observe()), 1000);
           timer.unref();
         } catch (e) {
           ui.restore();
@@ -269,6 +299,7 @@ export function registerControlServer(pi: ExtensionAPI) {
         ctx.ui.setStatus('pi-ctl', undefined);
         meta.stoppedAt = Date.now();
         log('session_shutdown');
+        for (const stream of streams) stream.end();
         persist();
         await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
       },

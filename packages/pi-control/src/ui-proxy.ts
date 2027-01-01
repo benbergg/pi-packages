@@ -214,13 +214,14 @@ export function installUiProxy(
     );
   };
   const widgetTimes = new Map<string, number>();
+  const setWidget = original.setWidget.bind(ui);
   ui.setWidget = (key, content, opts) => {
     if (Array.isArray(content)) {
       snapshot.widgets[key] = [...content];
-      original.setWidget.call(ui, key, content, opts);
+      setWidget(key, content, opts);
     } else {
       delete snapshot.widgets[key];
-      original.setWidget.call(ui, key, content, opts);
+      setWidget(key, content, opts);
     }
     if (!content || Date.now() - (widgetTimes.get(key) ?? 0) >= 250) {
       widgetTimes.set(key, Date.now());
@@ -260,7 +261,7 @@ export function installUiProxy(
     respond(r: Reply) {
       const id = r.promptId ?? (pending.size === 1 ? [...pending.keys()][0] : undefined);
       const e = id && pending.get(id);
-      if (!e) throw Error('未找到唯一待响应弹窗，请核对 promptId');
+      if (!e) throw Error(id ? `弹窗 ${id} 已解决或不存在` : '未找到唯一待响应弹窗，请核对 promptId');
       if (e.prompt.localOnly) throw Error('该 editor 仅支持本地提交');
       const result = resolution(e.prompt, r);
       e.finish(result, 'remote');

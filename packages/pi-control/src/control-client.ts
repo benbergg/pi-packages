@@ -1,3 +1,4 @@
+import { get, type IncomingMessage } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -113,6 +114,39 @@ export async function listControlSessions(opts: ClientOptions & { includeStopped
     if (alive || opts.includeStopped) sessions.push({ sessionId: id, meta, alive });
   }
   return sessions;
+}
+export const getControlHealth = (id: string, o?: ClientOptions) =>
+  req<{ sessionId: string }>(id, '/health', o);
+export async function* controlStream(meta: ControlSessionMeta, signal: AbortSignal, since?: number) {
+  const path = since === undefined ? '/stream' : `/stream?since=${since}`;
+  const res = await new Promise<IncomingMessage>((resolve, reject) => {
+    const req = get({ socketPath: meta.socketPath, path, signal, agent: false }, resolve);
+    req.on('error', reject);
+    req.setTimeout(35000, () => req.destroy(Error('控制事件流心跳超时')));
+  });
+  try {
+    if (res.statusCode === 400) {
+      yield { event: 'legacy' } as const;
+      return;
+    }
+    if (res.statusCode !== 200) throw Error(`事件流 HTTP ${res.statusCode}`);
+    let buffer = '';
+    res.setEncoding('utf8');
+    for await (const chunk of res) {
+      const frames = (buffer + chunk).split('\n\n');
+      buffer = frames.pop()!;
+      for (const frame of frames) {
+        const [event, line] = frame.split('\n');
+        if (!line?.startsWith('data:')) continue;
+        const data = JSON.parse(line.slice(5));
+        if (event === 'event: snapshot')
+          yield { event: 'snapshot', data: data as ControlStatusResponse } as const;
+        if (event === 'event: trace') yield { event: 'trace', data: data as ControlTraceEvent } as const;
+      }
+    }
+  } finally {
+    res.destroy();
+  }
 }
 export const getControlStatus = (id: string, o?: ClientOptions) =>
   req<ControlStatusResponse>(id, '/status', o);
