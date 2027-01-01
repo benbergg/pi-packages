@@ -6,6 +6,12 @@ import { brief, controlPanel } from './panel.ts';
 import type { ControlLaunchMode, ControlSessionMeta, ControlStatusResponse } from '../types.ts';
 
 export type TrackedState = 'starting' | 'working' | 'needs_approval' | 'done' | 'error' | 'stopped';
+export interface MonitorOptions extends c.ClientOptions {
+  /** Keep normally stopped sessions visible briefly before auto-pruning (ms). Set Infinity to disable. */
+  stoppedGraceMs?: number;
+  /** Periodic local PID liveness check interval while streaming (ms). */
+  livenessPollMs?: number;
+}
 interface Delegation {
   sessionId: string;
   label?: string;
@@ -26,10 +32,14 @@ export interface TrackedSession extends Delegation {
   controller: AbortController;
 }
 const entryType = 'pi-control-tracked';
+const DEFAULT_STOPPED_GRACE_MS = 15_000;
+const DEFAULT_LIVENESS_POLL_MS = 1_500;
 const refreshEvents = new Set([
   'agent_start',
   'agent_settled',
   'factory_phase_change',
+  'plan_stage_change',
+  'domain_phase_change',
   'swarm_dispatched',
   'warp_dispatched',
   'swarm_aborted',
@@ -41,19 +51,43 @@ const refreshEvents = new Set([
   'policy_updated',
   'busy_change',
 ]);
-export function registerControlMonitor(pi: ExtensionAPI, options: c.ClientOptions = {}) {
+
+function isPidAlive(pid: number | undefined): boolean {
+  if (!pid || !Number.isInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+export function registerControlMonitor(pi: ExtensionAPI, options: MonitorOptions = {}) {
   const tracked = new Map<string, TrackedSession>();
+  const pruneTimers = new Map<string, NodeJS.Timeout>();
+  const stoppedGraceMs = options.stoppedGraceMs ?? DEFAULT_STOPPED_GRACE_MS;
+  const livenessPollMs = options.livenessPollMs ?? DEFAULT_LIVENESS_POLL_MS;
   let ctx: ExtensionContext;
   let render = () => {};
+
+  function clearPrune(id: string) {
+    const timer = pruneTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      pruneTimers.delete(id);
+    }
+  }
   function save() {
     pi.appendEntry(
       entryType,
-      [...tracked.values()].map(({ sessionId, label, lastDelegation, delegatedAt }) => ({
-        sessionId,
-        label,
-        lastDelegation,
-        delegatedAt,
-      })),
+      [...tracked.values()]
+        .filter((s) => s.state !== 'stopped')
+        .map(({ sessionId, label, lastDelegation, delegatedAt }) => ({
+          sessionId,
+          label,
+          lastDelegation,
+          delegatedAt,
+        })),
     );
   }
   function report(s: TrackedSession, content: string, seq: number) {
@@ -79,12 +113,32 @@ export function registerControlMonitor(pi: ExtensionAPI, options: c.ClientOption
     );
     report(s, [title, summary].filter(Boolean).join('\n'), seq);
   }
+  function schedulePrune(s: TrackedSession) {
+    clearPrune(s.sessionId);
+    if (!Number.isFinite(stoppedGraceMs)) return;
+    const delayMs = Math.max(0, stoppedGraceMs);
+    const timer = setTimeout(() => {
+      pruneTimers.delete(s.sessionId);
+      if (tracked.get(s.sessionId) === s && s.state === 'stopped') {
+        tracked.delete(s.sessionId);
+        save();
+        render();
+      }
+    }, delayMs).unref();
+    pruneTimers.set(s.sessionId, timer);
+  }
   function finish(s: TrackedSession, reason?: string) {
+    const prevState = s.state;
     s.controller.abort();
     s.connected = false;
     s.disconnectReason = reason;
     s.state = reason ? 'error' : 'stopped';
     s.endedAt = Date.now();
+    if (!reason) {
+      save();
+      schedulePrune(s);
+      if (prevState !== 'stopped') ctx?.ui.notify(`■ [${s.sessionId}] 已关闭`, 'info');
+    }
     render();
     if (reason) {
       const message = `✗ [${s.sessionId}] 异常退出：${reason}`;
@@ -127,34 +181,49 @@ export function registerControlMonitor(pi: ExtensionAPI, options: c.ClientOption
       signal.addEventListener('abort', cancel, { once: true });
     }
     async function stream() {
-      for await (const frame of c.controlStream(meta, signal, since)) {
-        if (signal.aborted) return;
-        if (frame.event === 'legacy') {
-          legacy = true;
-          return;
+      const attempt = new AbortController();
+      const onParentAbort = () => attempt.abort();
+      signal.addEventListener('abort', onParentAbort, { once: true });
+      const liveness =
+        livenessPollMs > 0
+          ? setInterval(() => {
+              const pid = s.status?.pid;
+              if (s.connected && pid && !isPidAlive(pid)) attempt.abort();
+            }, livenessPollMs).unref()
+          : undefined;
+      try {
+        for await (const frame of c.controlStream(meta, attempt.signal, since)) {
+          if (signal.aborted) return;
+          if (frame.event === 'legacy') {
+            legacy = true;
+            return;
+          }
+          if (frame.event === 'snapshot') {
+            await update(s, frame.data);
+            since ??= frame.data.eventCount;
+            s.lastEventSeq = since;
+            continue;
+          }
+          const { seq, type, data } = frame.data;
+          if (seq <= s.lastEventSeq) continue;
+          if (type === 'session_shutdown') return finish(s);
+          if (refreshEvents.has(type)) {
+            // 首帧和 /status 可能已经覆盖后续多条 trace。仅补结算，不回放旧弹窗。
+            const status = s.status!;
+            const settled =
+              type === 'agent_settled' ||
+              (type === 'factory_phase_change' && data?.active === false && !!s.delegatedAt);
+            if (seq > status.eventCount) await update(s, await c.getControlStatus(id, options), settled);
+            else if (settled && seq > (s.lastNotifiedDoneSeq ?? 0)) await update(s, status, true);
+          }
+          since = s.lastEventSeq = seq;
+          retry = 0;
         }
-        if (frame.event === 'snapshot') {
-          await update(s, frame.data);
-          since ??= frame.data.eventCount;
-          s.lastEventSeq = since;
-          continue;
-        }
-        const { seq, type, data } = frame.data;
-        if (seq <= s.lastEventSeq) continue;
-        if (type === 'session_shutdown') return finish(s);
-        if (refreshEvents.has(type)) {
-          // 首帧和 /status 可能已经覆盖后续多条 trace。仅补结算，不回放旧弹窗。
-          const status = s.status!;
-          const settled =
-            type === 'agent_settled' ||
-            (type === 'factory_phase_change' && data?.active === false && !!s.delegatedAt);
-          if (seq > status.eventCount) await update(s, await c.getControlStatus(id, options), settled);
-          else if (settled && seq > (s.lastNotifiedDoneSeq ?? 0)) await update(s, status, true);
-        }
-        since = s.lastEventSeq = seq;
-        retry = 0;
+        if (!signal.aborted) throw Error('事件流断开');
+      } finally {
+        clearInterval(liveness);
+        signal.removeEventListener('abort', onParentAbort);
       }
-      if (!signal.aborted) throw Error('事件流断开');
     }
     async function connect() {
       try {
@@ -173,6 +242,7 @@ export function registerControlMonitor(pi: ExtensionAPI, options: c.ClientOption
         if (signal.aborted) return;
         s.connected = false;
         s.disconnectReason = String(e);
+        render();
         const alive = await c.getControlHealth(id, { ...options, timeoutMs: 1000 }).then(
           (h) => h.sessionId === id,
           () => false,
@@ -188,6 +258,7 @@ export function registerControlMonitor(pi: ExtensionAPI, options: c.ClientOption
     void connect();
   }
   function track(meta: ControlSessionMeta, data: Delegation, since?: number) {
+    clearPrune(meta.sessionId);
     const s: TrackedSession = {
       ...data,
       cwd: meta.cwd,
@@ -204,7 +275,11 @@ export function registerControlMonitor(pi: ExtensionAPI, options: c.ClientOption
     return s;
   }
   function attach(meta: ControlSessionMeta, label?: string, since?: number) {
-    const s = tracked.get(meta.sessionId) ?? track(meta, { sessionId: meta.sessionId, label }, since);
+    const existing = tracked.get(meta.sessionId);
+    const s =
+      existing && existing.state !== 'stopped'
+        ? existing
+        : track(meta, { sessionId: meta.sessionId, label }, since);
     save();
     render();
     return s;
@@ -223,13 +298,56 @@ export function registerControlMonitor(pi: ExtensionAPI, options: c.ClientOption
   }
   function detach(ids: string[]) {
     for (const id of ids) {
+      clearPrune(id);
       tracked.get(id)?.controller.abort();
       tracked.delete(id);
     }
     save();
     render();
   }
+  async function sync() {
+    const pruned: string[] = [];
+    const updated: string[] = [];
+    for (const [id, s] of [...tracked.entries()]) {
+      if (s.state === 'stopped') {
+        clearPrune(id);
+        s.controller.abort();
+        tracked.delete(id);
+        pruned.push(id);
+        continue;
+      }
+      if (s.state === 'error') continue;
+      const alive = await c.getControlHealth(id, { ...options, timeoutMs: 800 }).then(
+        (h) => h.sessionId === id,
+        () => false,
+      );
+      if (!alive && tracked.get(id) === s) {
+        let stopped = false;
+        try {
+          stopped = Boolean(c.loadSessionMeta(id, options.controlDir).stoppedAt);
+        } catch {
+          stopped = true;
+        }
+        if (stopped) {
+          clearPrune(id);
+          s.controller.abort();
+          tracked.delete(id);
+          pruned.push(id);
+        } else {
+          finish(s, '进程已退出');
+          updated.push(id);
+        }
+      }
+    }
+    const external = (await c.listControlSessions(options)).filter(
+      (item) => item.meta.pid !== process.pid && !tracked.has(item.sessionId),
+    );
+    if (pruned.length || updated.length) save();
+    render();
+    return { pruned, updated, external };
+  }
   function shutdown() {
+    for (const id of [...pruneTimers.keys()]) clearPrune(id);
     for (const s of tracked.values()) s.controller.abort();
     tracked.clear();
     render();
@@ -242,13 +360,21 @@ export function registerControlMonitor(pi: ExtensionAPI, options: c.ClientOption
       .getBranch()
       .findLast((e) => e.type === 'custom' && e.customType === entryType);
     if (entry?.type !== 'custom') return;
+    let skipped = false;
     for (const data of entry.data as Delegation[]) {
       try {
-        track(c.loadSessionMeta(data.sessionId, options.controlDir), data);
+        const meta = c.loadSessionMeta(data.sessionId, options.controlDir);
+        if (meta.stoppedAt || !existsSync(meta.socketPath)) {
+          skipped = true;
+          continue;
+        }
+        track(meta, data);
       } catch (e) {
+        skipped = true;
         ctx.ui.notify(`无法恢复 ${data.sessionId}：${e}`, 'warning');
       }
     }
+    if (skipped) save();
     render();
   }
   pi.on('session_start', restore);
@@ -259,6 +385,7 @@ export function registerControlMonitor(pi: ExtensionAPI, options: c.ClientOption
     attach,
     delegated,
     detach,
+    sync,
     stopped(id: string) {
       const s = tracked.get(id);
       if (s && s.state !== 'stopped') finish(s);

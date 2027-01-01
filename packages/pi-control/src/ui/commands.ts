@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionUIContext } from '@earendil-works/pi-coding-agent';
 import { wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import * as c from '../core/client.ts';
-import type { ControlMonitor } from './monitor.ts';
+import type { ControlMonitor, TrackedSession } from './monitor.ts';
 import { brief, sessionLine, sortedSessions } from './panel.ts';
 import type { PendingUiPrompt, Reply } from '../types.ts';
 
@@ -10,11 +10,20 @@ const actions = {
   screen: '看屏',
   policy: '策略',
   send: '发指令',
+  eval: '评测',
   abort: '中止',
   stop: '停止',
   detach: '解绑',
-};
-const commands = ['list', ...Object.keys(actions), 'attach', 'clear'];
+} as const;
+type ActionKey = keyof typeof actions;
+const commands = ['list', ...Object.keys(actions), 'attach', 'sync', 'clear'];
+
+function availableActions(s: TrackedSession): ActionKey[] {
+  if (s.state === 'stopped' || s.state === 'error') return ['screen', 'eval', 'detach'];
+  if (s.state === 'needs_approval') return ['approve', 'screen', 'policy', 'send', 'eval', 'abort', 'stop', 'detach'];
+  return ['screen', 'send', 'policy', 'eval', 'abort', 'stop', 'detach'];
+}
+
 async function view(ui: ExtensionUIContext, text: string) {
   const lines = wrapTextWithAnsi(text, Math.max(12, (process.stdout.columns ?? 80) - 8));
   const height = Math.max(3, (process.stdout.rows ?? 24) - 15);
@@ -152,6 +161,28 @@ export function registerControlCommands(
           monitor.attach(session.meta);
           return;
         }
+        if (op === 'sync') {
+          const res = await monitor.sync();
+          const summary = [
+            res.pruned.length ? `已清理 ${res.pruned.length} 个已关闭会话` : '',
+            res.updated.length ? `已标记 ${res.updated.length} 个异常退出会话` : '',
+            res.external.length ? `发现 ${res.external.length} 个外部存活会话` : '',
+          ]
+            .filter(Boolean)
+            .join('；');
+          ui.notify(summary || '所有受控会话状态已同步', 'info');
+          if (res.external.length) {
+            const pick = await ui.select('发现外部存活会话，是否纳管？', [
+              '暂不纳管',
+              ...res.external.map((s) => s.sessionId),
+            ]);
+            if (pick && pick !== '暂不纳管') {
+              const found = res.external.find((s) => s.sessionId === pick);
+              if (found) monitor.attach(found.meta);
+            }
+          }
+          return;
+        }
         if (op === 'clear') {
           monitor.detach(
             [...tracked.values()]
@@ -177,10 +208,13 @@ export function registerControlCommands(
           id = sessions[lines.indexOf(choice)].sessionId;
         }
         if (!tracked.has(id)) throw Error('未纳管会话：' + id);
+        const session = tracked.get(id)!;
         if (op === 'list') {
-          const choice = await ui.select(id, Object.values(actions));
+          const keys = availableActions(session);
+          const labels: string[] = keys.map((k) => actions[k]);
+          const choice = await ui.select(id, labels);
           if (!choice) return;
-          op = Object.keys(actions)[Object.values(actions).indexOf(choice)];
+          op = keys[labels.indexOf(choice)];
         }
         switch (op) {
           case 'approve':
@@ -192,10 +226,22 @@ export function registerControlCommands(
           case 'detach':
             monitor.detach([id]);
             break;
+          case 'eval': {
+            const { report } = await c.evalControlSession(id, opts);
+            await view(
+              ui,
+              [
+                `会话：${report.sessionId} (${report.meta.model ?? '-'})`,
+                `耗时：${Math.round(report.timeline.wallDurationMs / 1000)}s · 轮次：${report.usage.combined.turns} · 工具：${report.tools.totalCalls} (错 ${report.tools.totalErrors})`,
+                `Tokens：${report.usage.combined.totalTokens} · 费用：$${report.usage.combined.cost}`,
+                `弹窗：${report.prompts.total} · 异常：${report.anomalies.length ? report.anomalies.join('；') : '无'}`,
+              ].join('\n'),
+            );
+            break;
+          }
           case 'screen': {
             const s = await c.getControlScreen(id, opts);
             const { messages } = await c.getControlMessages(id, { latest: true, textOnly: true }, opts);
-            const session = tracked.get(id)!;
             await view(
               ui,
               [

@@ -15,6 +15,7 @@ import type {
 import { registerControlServer } from '../src/core/server.ts';
 import { registerControlCommands } from '../src/ui/commands.ts';
 import { registerControlMonitor } from '../src/ui/monitor.ts';
+import { sessionLine } from '../src/ui/panel.ts';
 import { toolAction } from '../src/tool/control-tool.ts';
 import * as c from '../src/core/client.ts';
 import { queryUiPromptBridge } from 'pi-protocol';
@@ -449,4 +450,71 @@ test('看板按审批、异常、运行、待命、完成、停止排序，折�
   );
   assert.match(h.lines()!.at(-1)!, /另有 1 个会话/);
   assert.match(h.status()!, /1待确认.*1异常.*1运行.*2待命.*1完成.*1停止/);
+});
+
+test('已关闭会话短暂停留后自动退场，恢复时不复活僵尸会话，/ctl sync 主动同步', async (t) => {
+  const h = await setup(t);
+  const fastMonitor = registerControlMonitor(h.master.pi, { ...h.opts, stoppedGraceMs: 40 });
+  await h.master.hooks.get('session_start')!({}, h.main);
+  fastMonitor.attach(h.meta, '短期任务');
+  await until(() => fastMonitor.tracked.get(h.id)?.connected === true);
+  await h.server.stop();
+  await until(() => !fastMonitor.tracked.has(h.id));
+  assert.equal(h.lines(), undefined);
+  assert.equal(h.status(), undefined);
+  // restore 不会把已关闭的僵尸会话重新挂回看板
+  await h.master.hooks.get('session_tree')!({}, h.main);
+  assert.equal(fastMonitor.tracked.size, 0);
+  const synced = await fastMonitor.sync();
+  assert.deepEqual(synced.pruned, []);
+  assert.deepEqual(synced.external, []);
+});
+
+test('看板展示模型、通用领域阶段、团队与消耗指标，且已停会话菜单裁剪无效动作', async (t) => {
+  const h = await setup(t);
+  const s = h.monitor.attach(h.meta, '架构重构');
+  await until(() => s.connected);
+  s.state = 'working';
+  s.status = {
+    ...s.status!,
+    model: { provider: 'openai-codex', id: 'gpt-6.3-astra' },
+    domains: { plan: { domain: 'plan', available: true, active: true, phase: 'review' } },
+    team: {
+      room: 'r1',
+      name: 'swarm',
+      memberCount: 3,
+      members: [],
+      assignmentCount: 2,
+      pendingAssignments: 2,
+      deferredCount: 0,
+      barrierQueuedCount: 0,
+    },
+    usage: { ...s.status!.usage, turns: 12, toolCalls: 28, cost: 1.2 },
+    contextUsage: { tokens: 120000, contextWindow: 272000, percent: 44.1 },
+  };
+  h.monitor.delegated(h.id, '架构重构', 2);
+  const row = h.lines()![1];
+  const full = sessionLine(s);
+  assert.match(row, /Plan: review/);
+  assert.match(row, /gpt-6\.3-astra/);
+  assert.match(row, /Team 2\/3/);
+  assert.match(row, /12轮\/28工具/);
+  assert.match(row, /44%ctx/);
+  assert.match(full, /\$1\.20/);
+
+  // 已停止会话在 /ctl list 菜单中不暴露发指令/中止/停止
+  await h.server.stop();
+  await until(() => h.state().state === 'stopped');
+  let capturedOptions: string[] = [];
+  const origSelect = h.main.ui.select;
+  h.main.ui.select = async (_title: string, options: string[]) => {
+    capturedOptions = options;
+    return undefined;
+  };
+  try {
+    await h.run(`list ${h.id}`);
+  } finally {
+    h.main.ui.select = origSelect;
+  }
+  assert.deepEqual(capturedOptions, ['看屏', '评测', '解绑']);
 });
