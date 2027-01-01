@@ -1,0 +1,13 @@
+{
+  "name": "pi-todos",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "pi": { "extensions": ["./index.ts"] },
+  "keywords": ["pi-package"],
+  "scripts": { "test": "node --test test/*.test.ts" },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  }
+}

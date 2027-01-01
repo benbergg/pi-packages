@@ -97,7 +97,7 @@ test("Wiki 工作流区分候选、明确确认与取消，保留文字和规划
   for (const command of ["ingest", "save", "clean", "finish"]) {
     await handlers.handleCommand(command, ctx);
     const text = sentMessages.at(-1).content;
-    assert.match(text, /ask_user_question.*allowOther: false.*文字明确询问.*取消则停止.*pi-plan/);
+    assert.match(text, /ask_user_question.*allowOther: false.*文字明确询问.*取消则停止.*专用确认入口/);
     assert.match(text, /选择不代表批准写入.*调整后重新展示并确认.*取消不写入/);
     assert.doesNotMatch(text, /\{\{INTERACTION\}\}/);
     if (command === "ingest") assert.match(text, /供单选.*完整路径/);

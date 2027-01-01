@@ -291,7 +291,7 @@ export default function (pi: ExtensionAPI) {
       "Auto-create (or reuse bound) task workspace under pi-wiki/workspace/active/ and write/update a design, plan, research, verify, or report doc with automatic cross-linking.",
     promptSnippet: "Auto-create/reuse pi-wiki/workspace/active/ task and write design/plan docs",
     promptGuidelines: [
-      "Use wiki_task_write (never write stray .md files in code repos, and never bypass workspace/active/ via wiki_save) when drafting task design docs, implementation plans, investigations, evaluation/test/audit reports, or verification reports. When pi-plan is active or the user asks for a formal technical design / implementation plan, prefer /plan + plan_document so design-first and plan quality gates apply.",
+      "Use wiki_task_write (never write stray .md files in code repos, and never bypass workspace/active/ via wiki_save) when drafting task design docs, implementation plans, investigations, evaluation/test/audit reports, or verification reports.",
     ],
     parameters: Type.Object({
       taskId: Type.Optional(Type.String({ description: "Existing active taskId; omitted to reuse bound task or create new" })),

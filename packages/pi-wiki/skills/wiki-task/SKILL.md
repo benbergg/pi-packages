@@ -33,7 +33,7 @@ description: 自动接管日常研发任务的设计文档、实施计划、调�
 ### 收口执行 3 步
 1. 调用 `wiki_task_close_preview` 扫描本次任务文档，同时检查 **`impactMap` 多页影响图谱**（受影响仓 `_overview.md`、关联 `domains/` 域页、共享 `entities` 跨仓条目、上下游依赖仓概览、反链邻域页）与潜在冲突条目；
 2. 向用户展示简洁的四动作确认清单（`merge` 优先含多页级联刷新 / `create` 精炼常青条目 / `supersede` 废弃被推翻的旧文 / `skip` 过程噪音）；
-3. 独立结项有交互工具时用 `ask_user_question`（`kind=permission`，一道 `allowOther=false` 的固定单选，提供按预览归档、调整范围、暂缓），不要要求打字确认。由规划接管时仅走 `plan_record accept`，不重复提问。调整、取消或暂缓不写入；**等用户明确确认该范围后**再调用 `wiki_task_close_apply`，原子沉淀、更新双链与 `_log.md`、封存至 `workspace/archive/YYYY-MM/`。
+3. 独立结项有交互工具时用 `ask_user_question`（`kind=permission`，一道 `allowOther=false` 的固定单选，提供按预览归档、调整范围、暂缓），不要要求打字确认。工作流接管验收时仅使用其专用确认入口，不重复提问。调整、取消或暂缓不写入；**等用户明确确认该范围后**再调用 `wiki_task_close_apply`，原子沉淀、更新双链与 `_log.md`、封存至 `workspace/archive/YYYY-MM/`。
 
 ## 线上资料采集与历史文档只读吸收（`/wiki ingest` + `wiki_raw_save`）
 

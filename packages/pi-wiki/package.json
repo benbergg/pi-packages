@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Local developer knowledge base and task-doc lifecycle manager for pi and Obsidian",
   "type": "module",
+  "exports": { "./config": "./src/config.mjs" },
   "keywords": ["pi-package", "wiki", "knowledge-base", "obsidian"],
   "scripts": {
     "test": "node --test test/*.test.mjs"
