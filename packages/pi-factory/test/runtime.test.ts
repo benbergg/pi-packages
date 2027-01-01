@@ -36,6 +36,12 @@ test('三种 SDK 角色不加载工作目录中的扩展、间接工具或 Shell
       const provider = t.mock.method(session.modelRuntime, 'streamSimple', () => {
         throw new Error('不应到达模型');
       });
+      for (const changed of [{ id: 'other' }, { provider: 'other' }, { api: 'openai-responses' as const }]) {
+        assert.throws(
+          () => session.agent.streamFunction({ ...model, ...changed }, normalizeContext({ messages: [] })),
+          /模型已变化/,
+        );
+      }
       assert.throws(
         () => session.agent.streamFunction(model, normalizeContext({ messages: [] })),
         /预算用尽/,

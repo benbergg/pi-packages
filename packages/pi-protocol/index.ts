@@ -1,6 +1,10 @@
 export const PROTOCOL_VERSION = 1 as const;
 
 export const PI_EVENTS = {
+  FACTORY_TEAM: 'pi-warp:factory-team',
+  RESEARCH_TEAM: 'pi-warp:research-team',
+  MODEL_QUERY: 'pi-warp:model-query',
+  QUOTA_SNAPSHOT: 'pi-model-usage:snapshot',
   WARP_POLICY: 'pi-plan:warp-policy',
   CLOSE_ADVISORY: 'pi-plan:close-advisory',
   PLAN_SNAPSHOT: 'pi-plan:snapshot',
@@ -29,6 +33,55 @@ export type TaskOutcomeStatus = '已回报' | '失败' | '已中止' | '需核�
 
 export interface EventBusLike {
   emit(event: string, data: unknown): void;
+}
+
+export type Tier = 'low' | 'medium' | 'high';
+export type QuotaWindow = { pool: string; label: string; remaining: number | 'unlimited'; resetAt?: number };
+export type QuotaSnapshot = { provider: string; observedAt: number; expiresAt: number; windows: QuotaWindow[] };
+export type ModelCandidate = {
+  provider: string; model: string; contextWindow: number; tier?: Tier;
+  quota: 'available' | 'exhausted' | 'unknown'; windows: QuotaWindow[];
+  observedAt?: number; reason?: string; scopeAlignment?: 'compatible' | 'narrower' | 'disjoint';
+};
+export type QueryModels = (need: {
+  minTier?: Tier; minContext?: number; minRemainingPct?: number;
+}) => Promise<{ eligible: ModelCandidate[]; excluded: ModelCandidate[] }>;
+export function queryModels(events: EventBusLike) {
+  const slot: { query?: QueryModels } = {};
+  events.emit(PI_EVENTS.MODEL_QUERY, slot);
+  return slot.query;
+}
+
+export type ResearchKey = { taskId: string; attempt: number };
+export type ResearchJob = ResearchKey & { dependsOn: ResearchKey[] };
+export type ResearchOutcome = 'reported' | 'blocked' | 'failed' | 'cancelled';
+export type OpenResearchTeam = (runId: string, hooks: {
+  run(job: ResearchJob, signal: AbortSignal): Promise<ResearchOutcome>;
+  notify(key: ResearchKey, outcome: ResearchOutcome): void;
+}) => {
+  enqueue(job: ResearchJob): void;
+  decide(key: ResearchKey, verdict: 'accept' | 'reject'): void;
+  cancel(key: ResearchKey): void;
+  close(): Promise<void>;
+};
+export function queryResearchTeam(events: EventBusLike) {
+  const slot: { openResearch?: OpenResearchTeam } = {};
+  events.emit(PI_EVENTS.RESEARCH_TEAM, slot);
+  return slot.openResearch;
+}
+
+// The bus exposes a metadata-only coordinator, never the SDK sessions or their messages.
+export type ExpertId = 'A' | 'B';
+export type ExpertStage = 'proposal' | 'challenge';
+export type ExpertOutcome = 'completed' | 'failed' | 'cancelled';
+export type OpenFactoryTeam = (task: string, attempt: string, progress: (text: string) => void) => {
+  start(member: ExpertId, stage: ExpertStage): void;
+  finish(attempt: string, member: ExpertId, stage: ExpertStage, outcome: ExpertOutcome): void;
+};
+export function queryFactoryTeam(events: EventBusLike) {
+  const slot: { open?: OpenFactoryTeam } = {};
+  events.emit(PI_EVENTS.FACTORY_TEAM, slot);
+  return slot.open;
 }
 
 export interface WorkerWriteScope {

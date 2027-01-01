@@ -10,9 +10,14 @@ import type { Role } from './plan.ts';
 
 export type Model = NonNullable<ExtensionContext['model']>;
 
+export function supported(model: Model) {
+  return model.api === 'openai-codex-responses' && model.provider === 'openai-codex';
+}
+
 // Each turn receives explicit source material. No CLI resource discovery, tools or MCP.
 export async function isolated(cwd: string, model: Model, role: Role, charge: () => void) {
-  if (model.api !== 'openai-codex-responses' || model.provider !== 'openai-codex') {
+  const { id, provider, api } = model;
+  if (!supported(model)) {
     throw new Error('当前只对 openai-codex 的 SSE 请求验证了硬上限，请先切换模型');
   }
   const resourceLoader: ResourceLoader = {
@@ -45,8 +50,7 @@ export async function isolated(cwd: string, model: Model, role: Role, charge: ()
   }
   // No automatic transport fallback or uncounted provider retries.
   session.agent.streamFunction = (target, context, options) => {
-    if (target.id !== model.id || target.provider !== model.provider || target.api !== model.api)
-      throw new Error('模型已变化');
+    if (target.id !== id || target.provider !== provider || target.api !== api) throw new Error('模型已变化');
     charge();
     return session.modelRuntime.streamSimple(target, context, {
       ...options,

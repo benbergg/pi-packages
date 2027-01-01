@@ -60,8 +60,12 @@ function fixture(t: TestContext, c = contract) {
     writeFileSync(
       join(repo, 'trial.mjs'),
       `import {execFileSync} from 'node:child_process';
-    const {order}=JSON.parse(process.argv[2]);
-    console.log(JSON.stringify(order.map(({trees})=>trees.map(tree=>({tree,instance:'browser'+tree,build:'build'+tree,reset:true,ms:Number(execFileSync('git',['show',tree+':speed.txt'])),observed:${JSON.stringify(c.vortex.expected)}})))));`,
+    const {order,operations}=JSON.parse(process.argv[2]);
+    console.log(JSON.stringify(order.map(({trees})=>trees.map(tree=>{
+      const value=Number(execFileSync('git',['show',tree+':speed.txt']));
+      return {tree,instance:'browser'+tree,build:'build'+tree,reset:true,observed:${JSON.stringify(c.vortex.expected)},
+        ...(operations?{loadedTree:tree,entry:'/build/'+tree+'/'+operations.entry,page:operations.page,operations:value}:{ms:value})};
+    }))));`,
     );
   if (c.vortex) writeFileSync(join(repo, 'speed.txt'), '100');
   writeFileSync(join(repo, '.pi/factory.json'), JSON.stringify(c));
@@ -145,6 +149,43 @@ test('固定样本模拟实验：100→80→90 只交付 80，最终重新对比
   assert.equal(count, 2);
 });
 
+for (const reach of [true, false])
+  test(`逐轮保留与独立终验：100→90${reach ? '→80 达标即停' : ' 未达标不提交'}`, async (t) => {
+    const { f, host, base } = fixture(t, {
+      ...contract,
+      files: ['speed.txt'],
+      vortex: {
+        ...experiment,
+        rounds: reach ? 3 : 1,
+        operations: { minSaved: 2, targetPercent: 20, page: 'http://127.0.0.1/', entry: 'mcp.js' },
+        expected: { pages: [['1'], ['2']], staleBlocked: true, retries: 1 },
+      },
+      probes: [{ ...contract.probes[0], expected: contract.probes[0].before }],
+    });
+    const ask = host.ask;
+    let current = 100;
+    host.ask = async (role, ...args) => {
+      if (role === 'design') return JSON.stringify({ ...plan, steps: [{ ...step, files: ['speed.txt'] }] });
+      if (role === 'implement') {
+        const oldText = String(current);
+        current -= 10;
+        return JSON.stringify({ edits: [{ path: 'speed.txt', oldText, newText: String(current) }] });
+      }
+      return ask(role, ...args);
+    };
+    await f.design('减少操作');
+    if (reach) {
+      await f.approve(1, 'deliver');
+      assert.equal(git(f.task.site.work, 'show', 'HEAD:speed.txt'), '80');
+    } else {
+      await assert.rejects(f.approve(1, 'deliver'), /未达到最终降幅/);
+      assert.equal(head(f.task.site.work), base);
+      assert.equal(f.task.delivery, undefined);
+    }
+    assert.equal(f.task.experiment?.round, reach ? 2 : 1);
+    assert.equal(JSON.parse(readFileSync(join(f.task.evidence!, 'request.json'), 'utf8')).final, true);
+  });
+
 test('实验退化不改交付工作树，不生成优化提交', async (t) => {
   const { f, host, base } = fixture(t, {
     ...contract,
@@ -207,6 +248,7 @@ test('只确认或旧版批准不创建分支；用户未跟踪文件不会被�
   const { f, repo, open } = fixture(t, { ...contract, files: ['value.json', 'new.ts'] });
   writeFileSync(join(repo, 'new.ts'), 'user');
   const first = await f.design('接着做');
+  assert.ok('plan' in first);
   assert.match(summary(f, first), /new.ts/);
   await assert.rejects(f.approve(1, 'deliver'), /缺少/);
   await f.approve(1, 'design');
@@ -282,6 +324,7 @@ test('已知缺检查入口不允许全量开工', async (t) => {
     probes: [{ ...contract.probes[0], script: 'browser-unavailable.mjs' }],
   });
   const rev = await f.design('导出');
+  assert.ok('plan' in rev);
   assert.match(summary(f, rev), /基线缺少 browser/);
   await assert.rejects(f.approve(1, 'deliver'), /缺少开工前提/);
   await f.approve(1, 'design');
@@ -320,6 +363,30 @@ test('检查进程成功但观察值错误：不解锁后继，独立项可完�
   assert.deepEqual(f.task.done, ['independent']);
   assert.equal(attempts, 3);
   assert.equal(head(f.task.site.work), base);
+});
+
+test('两步交付剩 3 次时首步失败不能用下一步或终审的额度补修', async (t) => {
+  const { host, f } = fixture(t);
+  f.task.intent = 'delivery';
+  f.task.budget = 5;
+  const ask = host.ask;
+  let patches = 0;
+  host.ask = async (role, prompt, signal, charge) => {
+    if (role === 'design') {
+      charge();
+      return JSON.stringify({ ...plan, steps: [step, { ...step, id: 'two', dependsOn: ['one'] }] });
+    }
+    if (role === 'implement') {
+      charge();
+      patches++;
+      return JSON.stringify({ edits: [edit('[1,2,3]', ' [1,2,3]')] });
+    }
+    return ask(role, prompt, signal, charge);
+  };
+  await f.design('修复');
+  await assert.rejects(f.approve(1, 'deliver'), /补修额度不足/);
+  assert.equal(patches, 1);
+  assert.equal(f.task.used, 3);
 });
 
 test('工作树额外文件不能混入候选', (t) => {
@@ -376,10 +443,14 @@ test('同一任务由一个会话独占，结束后允许重新恢复', async (t
 test('根据本版预期重新判断有无差异', async (t) => {
   const p = contract.probes[0];
   const { f } = fixture(t);
-  assert.match((await f.design('无变化', [p.before])).blockers.join(), /差异/);
+  const same = await f.design('无变化', [p.before]);
+  assert.ok('plan' in same);
+  assert.match(same.blockers.join(), /差异/);
   await assert.rejects(f.approve(1, 'deliver'), /缺少/);
   const unchanged = fixture(t, { ...contract, probes: [{ ...p, expected: p.before }] }).f;
-  assert.deepEqual((await unchanged.design('有变化', [p.expected])).blockers, []);
+  const changed = await unchanged.design('有变化', [p.expected]);
+  assert.ok('plan' in changed);
+  assert.deepEqual(changed.blockers, []);
 });
 
 test('多一行即失败；自动补修写入后中止验证，恢复先验现有修复，不额外请求改写', async (t) => {

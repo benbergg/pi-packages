@@ -4,6 +4,13 @@ import { verdict } from './delegation.ts';
 import { Text, truncateToWidth, visibleWidth, type Component } from '@earendil-works/pi-tui';
 import type { Outcome, RecordItem, MemberStatus } from './team.ts';
 
+import type { ExpertId, ExpertStage, ExpertOutcome } from '../../pi-protocol/index.ts';
+
+export function factoryProgress(task: string, member: ExpertId, stage: ExpertStage, state: ExpertOutcome | 'running', count: number) {
+  const label = { running: '进行中', completed: '已完成', failed: '失败', cancelled: '已取消' };
+  return `Factory ${task} · ${member} ${stage === 'proposal' ? '独立提案' : '交叉质疑'} · ${label[state]} · ${count}/4`;
+}
+
 export const progressLabels = { completed: '已完成', partial: '部分完成', blocked: '等待依赖', needs_help: '需要主控协助' };
 type Line = { text: string; color?: 'accent' | 'warning' | 'dim' };
 export type MemberView = { name: string; urgent: boolean; lines: Line[]; hasTask: boolean };

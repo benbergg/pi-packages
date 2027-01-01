@@ -149,7 +149,7 @@ export function describeWorkspace(w: Workspace): string {
 
 export type Protocol = {
   current?(): Pick<MemberStatus, 'taskId' | 'activity'>;
-  info(): { directory: string; guarded: boolean; taskPolicy?: boolean; pid?: number };
+  info(): { directory: string; guarded: boolean; taskPolicy?: boolean; pid?: number; model?: string };
   assign(job: Job): Promise<void>;
   report(value: Report): void;
   activity?(update: { name: string; taskId: string; activity: Activity }): void;
@@ -226,12 +226,12 @@ export async function memberStatus(room: string, name: string): Promise<MemberSt
   return JSON.parse(raw);
 }
 
-export async function handshake(room: string, name: string, guarded: boolean, workspace?: Workspace): Promise<{ pid?: number }> {
+export async function handshake(room: string, name: string, guarded: boolean, workspace?: Workspace): Promise<{ pid?: number; model?: string }> {
   const raw = await contact(room, name, undefined, '/info');
   if (raw === 'idle' || raw === 'busy') throw new Error('团队协议版本不匹配，请同步更新');
-  const info = JSON.parse(raw) as { version?: number; name?: string; directory?: string; guarded?: boolean; taskPolicy?: boolean; pid?: unknown };
+  const info = JSON.parse(raw) as { version?: number; name?: string; directory?: string; guarded?: boolean; taskPolicy?: boolean; pid?: unknown; model?: string };
   if (info.version !== 2 || info.name !== name || (workspace && info.directory !== workspace.directory))
     throw new Error('成员版本、身份或目录不匹配');
-  if (guarded && (info.guarded !== true || info.taskPolicy !== true)) throw new Error('目标未启用匹配的 pi-plan 成员策略，未发送正文');
-  return { pid: typeof info.pid === 'number' && Number.isInteger(info.pid) && info.pid > 0 ? info.pid : undefined };
+  if (guarded && (info.guarded !== true || info.taskPolicy !== true)) throw new Error('目标未启用匹配的成员策略，未发送正文');
+  return { ...(info.model ? { model: info.model } : {}), pid: typeof info.pid === 'number' && Number.isInteger(info.pid) && info.pid > 0 ? info.pid : undefined };
 }

@@ -4,8 +4,11 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { configFile, ContractSchema, decode, type Contract, type Edit } from './plan.ts';
 
 export function git(dir: string, ...args: string[]) {
+  return gitBytes(dir, ...args).toString('utf8');
+}
+
+export function gitBytes(dir: string, ...args: string[]) {
   return execFileSync('git', ['--literal-pathspecs', '-C', dir, ...args], {
-    encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -22,7 +25,7 @@ export function changes(dir: string, base: string) {
   ];
 }
 
-function relativePath(path: string) {
+export function relativePath(path: string) {
   if (
     isAbsolute(path) ||
     /[\\\x00-\x1f]/.test(path) ||
@@ -42,35 +45,63 @@ export function checkedPath(root: string, path: string, allowed: string[]) {
   }
   return target;
 }
-export function readBase(repo: string, base: string) {
+export type Scope = { read: string[]; send: string[] };
+export const fullScope: Scope = { read: ['.'], send: ['.'] };
+
+export function permitted(scope: Scope, path: string) {
+  const covers = (p: string) => p === '.' || path === p || path.startsWith(`${p}/`);
+  return (
+    scope.read.some(covers) &&
+    scope.send.some(covers) &&
+    !/(^|\/)(\.env(?:\..*)?|\.npmrc|\.netrc|\.ssh|credentials(?:\..*)?|secrets?(?:\..*)?|id_(rsa|ed25519)|.*\.(log|pem|key|p12|pfx))($|\/)/i.test(
+      path,
+    )
+  );
+}
+
+export function requireScope(scope: Scope, paths: Iterable<string>) {
+  for (const path of paths) {
+    relativePath(path);
+    if (!permitted(scope, path)) throw new Error(`未授权读取或外发：${path}。请调整范围或仅保留设计`);
+  }
+}
+
+export function readConfig(repo: string, base: string) {
+  const entry = git(repo, 'ls-tree', base, '--', configFile);
+  if (!entry) return undefined;
+  if (!entry.startsWith('100')) throw new Error(`${configFile} 必须是普通文件`);
+  try {
+    return decode(ContractSchema, git(repo, 'show', `${base}:${configFile}`));
+  } catch (error) {
+    throw new Error(`${configFile} 无效：${String(error)}`);
+  }
+}
+
+export function readBase(repo: string, base: string, scope = fullScope) {
   const files = new Set(split(git(repo, 'ls-tree', '-rz', '--name-only', base)));
-  const read = (p: string) => git(repo, 'show', `${base}:${p}`);
-  const contract = files.has(configFile) ? decode(ContractSchema, read(configFile)) : undefined;
+  const contract = readConfig(repo, base);
   const blockers: string[] = [];
   const sources: Record<string, string | null> = {};
   if (contract) {
     const ids = new Set<string>();
     const inputs = [...(contract.context ?? []), ...contract.probes.map((p) => p.script)];
     if (contract.vortex) inputs.push(contract.vortex.script);
-    for (const path of new Set([...contract.files, ...inputs])) {
-      relativePath(path);
+    const paths = new Set([...contract.files, ...inputs]);
+    requireScope(scope, [...paths, configFile]);
+    for (const path of paths) {
       if (path === configFile || (inputs.includes(path) && contract.files.includes(path)))
         throw new Error(`检查或上下文文件不能同时可写：${path}`);
       if (files.has(path) && !git(repo, 'ls-tree', base, '--', path).startsWith('100'))
         throw new Error(`不是普通文件：${path}`);
       if (inputs.includes(path) && !files.has(path)) blockers.push(`基线缺少 ${path}`);
-      sources[path] = files.has(path) ? read(path) : null;
+      sources[path] = files.has(path) ? git(repo, 'show', `${base}:${path}`) : null;
     }
     for (const p of contract.probes) {
       if (ids.has(p.id)) throw new Error(`检查编号重复：${p.id}`);
       ids.add(p.id);
     }
-  } else blockers.push(`缺少已提交的 ${configFile}，仅可确认设计`);
-  return {
-    contract,
-    blockers,
-    sources: contract ? JSON.stringify(sources) : JSON.stringify([...files].slice(0, 300)),
-  };
+  }
+  return { contract, blockers, sources: JSON.stringify(sources) };
 }
 
 export interface Site {

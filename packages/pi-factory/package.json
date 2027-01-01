@@ -13,11 +13,13 @@
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "test:browser": "node --test test/exports/browser.test.ts"
+    "test:browser": "node --test test/exports/browser.test.ts",
+    "test:vortex": "node --test test/exports/vortex.test.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
   "devDependencies": {

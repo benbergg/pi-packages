@@ -13,13 +13,19 @@ export async function trial(
   candidate: string,
   folder: string,
   signal: AbortSignal,
+  final = false,
 ) {
-  const request = { control, candidate, order: schedule(config, control, candidate) };
+  const request = {
+    control,
+    candidate,
+    order: schedule(config, control, candidate),
+    ...('operations' in config ? { final, operations: config.operations } : {}),
+  };
   writeFileSync(join(folder, 'request.json'), JSON.stringify(request));
   const raw = await snapshot(site, join(folder, 'runner'), control, (dir) =>
     runProbe(dir, config.script, signal, join(folder, 'pairs.json'), [JSON.stringify(request)]),
   );
-  const result = compare(config, control, candidate, raw);
+  const result = compare(config, control, candidate, raw, final);
   writeFileSync(join(folder, 'decision.json'), JSON.stringify(result));
   return result;
 }

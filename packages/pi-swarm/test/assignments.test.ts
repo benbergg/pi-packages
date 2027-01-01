@@ -6,6 +6,26 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { contact, listen, registerTeam } from '../src/team.ts';
 import { fixture, git } from './fixture.ts';
 
+import { queryFactoryTeam, queryModels, PI_EVENTS } from '../../pi-protocol/index.ts';
+
+test('Factory SDK 专家汇合只更新进度，无 Warp 成员、主会话消息或自动请求', t => {
+  const s = session(t, process.cwd(), async () => { throw new Error('不可启动 Warp'); });
+  const open = queryFactoryTeam({ emit: s.emit });
+  assert.ok(open);
+  const progress: string[] = [];
+  const team = open('task', 'attempt', text => progress.push(text));
+  assert.throws(() => team.start('A', 'challenge'), /依赖/);
+  for (const id of ['A', 'B'] as const) {
+    team.start(id, 'proposal');
+    team.finish('attempt', id, 'proposal', 'completed');
+  }
+  team.start('A', 'challenge');
+  assert.throws(() => team.finish('old', 'A', 'challenge', 'completed'), /尝试/);
+  team.finish('attempt', 'A', 'challenge', 'cancelled');
+  assert.match(progress.at(-1)!, /取消/);
+  assert.deepEqual([s.messages, s.options, s.state.emitted, s.tracker.lines], [[], [], [], []]);
+});
+
 type Message = { customType: string; content: string; details?: { taskId: string } };
 function session(t: TestContext, cwd: string, launch?: Parameters<typeof registerTeam>[1], attach?: Parameters<typeof registerTeam>[2]) {
   const events = new Map<string, Function>();
@@ -15,6 +35,7 @@ function session(t: TestContext, cwd: string, launch?: Parameters<typeof registe
   const renderers = new Map<string, Function>();
   const notes: string[] = [];
   const state: {
+    quota?: () => number;
     busy: boolean;
     guarded: boolean;
     scope: string;
@@ -29,12 +50,19 @@ function session(t: TestContext, cwd: string, launch?: Parameters<typeof registe
     emitted: Array<{ name: string; data: unknown }>;
   } = { busy: false, guarded: false, scope: '测试范围', grant: {}, taskPolicy: true, fail: false, idleChecks: 0, busyAfter: Infinity, aborts: 0, emitted: [] };
   const confirmations: string[] = [];
-  const ctx = { cwd, hasUI: true, isIdle: () => !state.busy && ++state.idleChecks <= state.busyAfter, abort: () => { state.aborts++; }, ui: { confirm: async (_: string, detail: string) => { confirmations.push(detail); return true; }, setStatus() {}, notify: (s: string) => notes.push(s) } };
+  const tracker = { status: '', lines: [] as string[] };
+  const ctx = { cwd, hasUI: true, isIdle: () => !state.busy && ++state.idleChecks <= state.busyAfter, abort: () => { state.aborts++; }, ui: { confirm: async (_: string, detail: string) => { confirmations.push(detail); return true; }, setStatus(key: string, value: string) { if (key === 'warp-team') tracker.status = value; },
+    setWidget(key: string, widget?: () => { render(width: number): string[] }) {
+      if (key === 'warp-team') tracker.lines = widget ? widget().render(96) : [];
+    }, notify: (s: string) => notes.push(s) } };
   registerTeam({
     events: {
       on: (name: string, f: Function) => events.set(name, f),
       emit(name: string, q: { ready: boolean; scope?: string; grant?: object; taskPolicy?: boolean; memberBriefs?: Record<string, string>; barrier?: boolean }) {
-        if (name === 'pi-plan:warp-policy') {
+        if (name === PI_EVENTS.QUOTA_SNAPSHOT && state.quota) {
+          Object.assign(q, { snapshots: [{ provider: 'openai-codex', observedAt: 1, expiresAt: Number.MAX_SAFE_INTEGER,
+            windows: [{ pool: 'Codex', label: 'wk', remaining: state.quota() }] }] });
+        } else if (name === 'pi-plan:warp-policy') {
           q.ready = state.guarded;
           q.taskPolicy = state.guarded && state.taskPolicy;
           if (state.guarded) {
@@ -70,7 +98,7 @@ function session(t: TestContext, cwd: string, launch?: Parameters<typeof registe
   const turn = (text: string, stopReason = 'stop') => emit('turn_end', { message: { role: 'assistant', stopReason, content: [{ type: 'text', text }] }, toolResults: [] });
   const settle = (aborted = false) => emit('agent_settled', { aborted });
   t.after(async () => { await emit('session_shutdown'); });
-  return { state, messages, options, renderers, notes, emit, call, invoke, ctx, confirmations, start, turn, settle };
+  return { state, messages, options, renderers, notes, emit, call, invoke, ctx, confirmations, start, turn, settle, tracker };
 }
 function pair(t: TestContext, cwd = process.cwd(), timeout = false, ready = true) {
   let room = '';
@@ -1025,6 +1053,38 @@ test('agent_assign 支持传 base 重置空闲且干净的工作树以复用成�
   writeFileSync(join(dir, 'feature.txt'), 'ok\n');
   const diff = await p.main.call('agent_changes', { name: 'api' });
   assert.deepEqual(diff.details.files.map((f: { path: string }) => f.path), ['feature.txt']);
+});
+
+test('模型查询与启动共用启用范围，实际身份不符及续派额度耗尽不发送正文', async t => {
+  const { repo } = fixture(t);
+  const model = { provider: 'openai-codex', id: 'gpt-6.3-astra', contextWindow: 128000 };
+  const hidden = { ...model, id: 'gpt-6-luna' };
+  let remaining = 20;
+  const workers: ReturnType<typeof session>[] = [];
+  const main = session(t, repo, async (room, name, workspace, _guard, _signal, opts) => {
+    assert.equal(opts?.provider, model.provider);
+    assert.equal(opts?.model, model.id);
+    const child = session(t, workspace.directory);
+    workers.push(child);
+    Object.assign(child.ctx, { model: name === 'wrong' ? hidden : model });
+    process.env.PI_WARP_MEMBER = `${room}/${name}`;
+    await child.emit('session_start', { reason: 'startup' });
+  });
+  Object.assign(main.ctx, { scopedModels: [{ model }], modelRegistry: { getAvailable: () => [model, hidden] } });
+  main.state.quota = () => remaining;
+  await main.emit('session_start', { reason: 'startup' });
+  const query = queryModels({ emit: main.emit })!;
+  const info = (await main.call('agent_models', { minTier: 'high' })).details;
+  assert.deepEqual(info, await query({}));
+  assert.equal(info.eligible.length, 1);
+  await assert.rejects(main.call('agent_spawn', { name: 'wrong', task: 'T', model: model.id }), /实际模型/);
+  assert.equal(workers[0].messages.length, 0);
+  await main.call('agent_spawn', { name: 'right', task: 'T', model: model.id });
+  remaining = 0;
+  await assert.rejects(main.call('agent_assign', { name: 'right', task: 'T2' }), /耗尽/);
+  assert.equal(workers[1].messages.length, 1);
+  await assert.rejects(main.call('agent_spawn', { name: 'empty', task: 'T', model: model.id }), /耗尽/);
+  assert.equal(workers.length, 2);
 });
 
 test('agent_spawn 与 /warp-team open 支持指定 model / provider / thinking 并校验参数', async t => {

@@ -18,7 +18,10 @@ import {
   type WarpReportedEvent,
   type WorkerUsageMetrics,
 } from '../../pi-protocol/index.ts';
-import { createLiveTrackerWidget, format, liveStatusBar, memberView, overview, progressLabels, registerMessages, reportView, type AssignmentView, type LiveMemberEntry } from './team-view.ts';
+import { openResearchTeam } from './research-team.ts';
+import type { OpenFactoryTeam, OpenResearchTeam, QueryModels } from '../../pi-protocol/index.ts';
+import { modelQuery, requireModel } from './models.ts';
+import { factoryProgress, createLiveTrackerWidget, format, liveStatusBar, memberView, overview, progressLabels, registerMessages, reportView, type AssignmentView, type LiveMemberEntry } from './team-view.ts';
 import { applyChanges, inspectChanges, inspectMemberCommits, previewChanges, type ApplyOptions } from './changes.ts';
 import {
   attachWorker,
@@ -108,6 +111,30 @@ function mergeMemberActivity(item: RecordItem, status: MemberStatus) {
     item.activity = status.activity;
   }
 }
+
+// SDK members have no room, socket or PID. Only verified stage completions release the next stage.
+export const openFactoryTeam: OpenFactoryTeam = (task, attempt, progress) => {
+  const done = new Set<string>();
+  let active: string | undefined;
+  let closed = false;
+  return {
+    start(member, stage) {
+      const key = `${stage}:${member}`;
+      if (closed || active || done.has(key)) throw new Error('专家尝试不再可调度');
+      if (stage === 'challenge' && !(done.has('proposal:A') && done.has('proposal:B')))
+        throw new Error('专家提案依赖尚未汇合');
+      active = key;
+      progress(factoryProgress(task, member, stage, 'running', done.size));
+    },
+    finish(id, member, stage, outcome) {
+      if (id !== attempt || active !== `${stage}:${member}`) throw new Error('专家尝试不匹配');
+      if (outcome === 'completed') done.add(active);
+      else closed = true;
+      active = undefined;
+      progress(factoryProgress(task, member, stage, outcome, done.size));
+    },
+  };
+};
 
 export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = attachWorker) {
   const assignments = new Map<string, RecordItem>();
@@ -415,6 +442,31 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     return { block: true, reason: '成员仅允许当前派工范围内的工具' };
   });
 
+  let query: QueryModels | undefined;
+  if (!managed && !process.env.PI_WARP_MEMBER) {
+    pi.events?.on(PI_EVENTS.RESEARCH_TEAM, data => {
+      (data as { openResearch?: OpenResearchTeam }).openResearch = openResearchTeam;
+    });
+    pi.events?.on(PI_EVENTS.MODEL_QUERY, data => {
+      (data as { query?: QueryModels }).query = query;
+    });
+    pi.registerTool({
+      name: 'agent_models', label: '派工模型',
+      description: '派工前查询本会话可用模型、能力档及额度窗口。共享池不可累加，未知不代表可用。只读，不发模型请求。',
+      parameters: Type.Object({
+        minTier: Type.Optional(Type.Union([Type.Literal('low'), Type.Literal('medium'), Type.Literal('high')])),
+        minContext: Type.Optional(Type.Integer({ minimum: 0 })),
+        minRemainingPct: Type.Optional(Type.Number({ minimum: 0, maximum: 100 })),
+      }),
+      async execute(_id, need, _signal, _update, ctx) {
+        const details = await modelQuery(ctx, pi.events)(need);
+        return { content: [{ type: 'text', text: JSON.stringify(details) }], details };
+      },
+    });
+  }
+  if (!managed) pi.events?.on(PI_EVENTS.FACTORY_TEAM, data => {
+    (data as { open?: OpenFactoryTeam }).open = openFactoryTeam;
+  });
   pi.events?.on(PI_EVENTS.WARP_CAPABILITIES, (data) => {
     const caps = data as WarpCapabilities;
     caps.protocolVersion = PROTOCOL_VERSION;
@@ -629,7 +681,8 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
       current: () => ({ taskId: active?.id, activity: active?.activity }),
       info: () => {
         const state = policy();
-        return { directory: realpathSync(ctx.cwd), guarded: state.ready, taskPolicy: state.taskPolicy, pid: process.pid };
+        return { directory: realpathSync(ctx.cwd), guarded: state.ready, taskPolicy: state.taskPolicy, pid: process.pid,
+          model: ctx.model && `${ctx.model.provider}/${ctx.model.id}` };
       },
       async assign(job) {
         if (name === 'main' || job.name !== name || !job.taskId || !job.task.trim()) throw new Error('派工目标或任务无效');
@@ -708,6 +761,7 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
   pi.on('session_start', async (event, ctx) => {
     const member = process.env.PI_WARP_MEMBER;
     if (!member) {
+      query = modelQuery(ctx, pi.events);
       void captureAnchorTabId();
       return;
     }
@@ -807,6 +861,7 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
   });
 
   pi.on('session_shutdown', async () => {
+    query = undefined;
     stopTrackerTimer();
     stopWatchdog();
     if (mainUiCtx?.hasUI) {
@@ -856,8 +911,12 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     launchOptions?: Pick<LaunchOptions, 'mode' | 'model' | 'provider' | 'thinking' | 'tabId' | 'strictMode'> & { autoClose?: boolean },
   ) {
     if (name === 'main') throw new Error('main 是主控保留名');
+    const config = resolveWorkerModelConfig(launchOptions);
+    if (query && config.model) {
+      const bound = await requireModel(query, config.model, config.provider);
+      launchOptions = { ...launchOptions, model: bound.model, provider: bound.provider };
+    }
     if (launchOptions) {
-      resolveWorkerModelConfig(launchOptions);
       if (launchOptions.tabId !== undefined) resolveTargetTabId(launchOptions.tabId);
     }
     mainUiCtx = ctx;
@@ -896,6 +955,11 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
         signal?.throwIfAborted();
         auth.check();
         const hs = await handshake(room, name, auth.guarded, workspace);
+        if (query) {
+          if (!hs.model || (modelLabel && hs.model !== modelLabel)) throw new Error('成员实际模型与派工不符，未发送正文');
+          await requireModel(query, hs.model);
+          memberMeta.get(name)!.model = hs.model;
+        }
         if (hs.pid) {
           const meta = memberMeta.get(name);
           if (meta) meta.pid = hs.pid;
@@ -1066,6 +1130,11 @@ export function registerTeam(pi: ExtensionAPI, launch = launchWorker, attach = a
     const { room } = team;
     if (!request.launchOptions) {
       const hs = await handshake(room, name, auth.guarded, workspace);
+      if (query) {
+        const bound = memberMeta.get(name)?.model;
+        if (!hs.model || (bound && bound !== hs.model)) throw new Error('成员实际模型已变更，不能复用旧会话');
+        await requireModel(query, hs.model);
+      }
       if (hs.pid) {
         const meta = memberMeta.get(name);
         if (meta) meta.pid = hs.pid;
