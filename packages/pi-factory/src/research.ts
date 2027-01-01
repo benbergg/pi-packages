@@ -137,10 +137,15 @@ export interface Inquiry {
 }
 const value = Type.String({ pattern: '\\S' });
 const page = { directory: value, offset: Type.Optional(Type.Integer({ minimum: 0 })) };
+const lineNumber = Type.Integer({ minimum: 1 });
+const range = Type.Object({ path: value, start: lineNumber, end: lineNumber });
+export type ReadRange = Static<typeof range>;
+export const rangeHelp = '按行读取用 {"kind":"range","path":"相对路径","start":10,"end":60}，从 1 起含首尾，每段最多 100000 字符。搜索 previews 仅为定位（每文件前 3 处及相邻行，长行截断），须 read 或 range 后才能引用。';
 export const inspections = Type.Array(Type.Union([
   Type.Object({ kind: Type.Literal('list'), ...page }),
   Type.Object({ kind: Type.Literal('search'), ...page, needle: value }),
-  Type.Object({ kind: Type.Literal('read'), paths: Type.Array(value, { minItems: 1, uniqueItems: true }) }),
+  Type.Object({ kind: Type.Literal('read'), paths: Type.Array(value, { minItems: 1, uniqueItems: true }) }, { additionalProperties: false }),
+  Type.Object({ kind: Type.Literal('range'), ...range.properties }, { additionalProperties: false }),
 ]), { minItems: 1 });
 
 export function baselineReader(repo: string, base: string, scope: Scope) {
@@ -155,6 +160,7 @@ export function baselineReader(repo: string, base: string, scope: Scope) {
   const paths = [...sizes.keys()];
 
   const files = new Map<string, string>();
+  const partial = new Map<string, Map<number, string>>();
   const sources = () => JSON.stringify({ base, files: Object.fromEntries(files) });
   const skipped = new Map<string, string>();
   function read(selected: string[], restoring = false) {
@@ -169,6 +175,7 @@ export function baselineReader(repo: string, base: string, scope: Scope) {
         ? undefined
         : sourceText(path, gitBytes(repo, 'cat-file', 'blob', `${base}:${path}`));
       if (text !== undefined && text.length <= maxChars) {
+        partial.delete(path);
         files.set(path, text);
         continue;
       }
@@ -180,6 +187,79 @@ export function baselineReader(repo: string, base: string, scope: Scope) {
       skipped.set(path, `${path}（${reason}）`);
     }
   }
+  // Keep blob loading within gitBytes' buffer even when only a few lines are requested.
+  function linesOf(path: string) {
+    requireScope(scope, [path]);
+    const size = sizes.get(path);
+    if (size === undefined) throw new Error(`非授权基线普通文件：${path}`);
+    if (size > 16 * 1024 * 1024) return;
+    return (files.get(path) ?? sourceText(path, gitBytes(repo, 'cat-file', 'blob', `${base}:${path}`)))?.split('\n');
+  }
+  function readRanges(ranges: ReadRange[], restoring = false) {
+    const grouped = new Map<string, ReadRange[]>();
+    for (const span of ranges) {
+      const spans = grouped.get(span.path);
+      if (spans) spans.push(span);
+      else grouped.set(span.path, [span]);
+    }
+    for (const [path, spans] of grouped) {
+      if (files.has(path)) continue;
+      const lines = linesOf(path);
+      for (const { start, end } of spans) {
+        const selected = lines?.slice(start - 1, end);
+        const reason = !selected ? '超过 16 MiB 或非文本' : !selected.length ? '区间无正文' :
+          selected.join('\n').length > maxChars ? `请缩小区间至 ${maxChars} 字符内` : undefined;
+        if (!selected || reason) {
+          if (restoring) throw new Error(`已记录证据无法恢复：${path}:${start}-${end}（${reason}）`);
+          skipped.set(`${path}:${start}-${end}`, `${path}:${start}-${end}（${reason}）`);
+          continue;
+        }
+        const rows = partial.get(path) ?? new Map<number, string>();
+        selected.forEach((line, i) => rows.set(start + i, line));
+        partial.set(path, rows);
+      }
+    }
+  }
+  function readRefs(refs: string[]) {
+    readRanges(refs.map(ref => {
+      const colon = ref.lastIndexOf(':');
+      const start = Number(ref.slice(colon + 1));
+      return { path: ref.slice(0, colon), start, end: start };
+    }), true);
+  }
+  function snapshot() {
+    const ranges: ReadRange[] = [];
+    for (const [path, rows] of partial) {
+      let length = 0;
+      for (const [n, line] of [...rows].sort(([a], [b]) => a - b)) {
+        const last = ranges.at(-1);
+        if (last?.path === path && last.end + 1 === n && length + 1 + line.length <= maxChars) {
+          last.end = n;
+          length += 1 + line.length;
+        } else {
+          ranges.push({ path, start: n, end: n });
+          length = line.length;
+        }
+      }
+    }
+    return { paths: [...files.keys()], ranges };
+  }
+  function preview(path: string, needle: string) {
+    const lines = linesOf(path);
+    const hits: number[] = [];
+    const context = new Set<number>();
+    if (!lines) return { path, hits, lines: [], unavailable: '超过 16 MiB 或非文本' };
+    for (let i = 0; i < lines.length && hits.length < 3; i++) {
+      if (!lines[i].includes(needle)) continue;
+      hits.push(i + 1);
+      for (let j = Math.max(0, i - 1); j <= Math.min(lines.length - 1, i + 1); j++) context.add(j);
+    }
+    return { path, hits, lines: [...context].map(i => {
+      const line = lines[i];
+      const from = Math.max(0, line.indexOf(needle) - 60);
+      return `${i + 1} ${from ? '…' : ''}${line.slice(from, from + 180)}${line.length > from + 180 ? '…' : ''}`;
+    }) };
+  }
   function browse(directory = '.', offset = 0, needle?: string) {
     const prefix = directory === '.' ? '' : directory.replace(/\/$/, '') + '/';
     const subset = paths.filter((path) => path.startsWith(prefix));
@@ -189,15 +269,20 @@ export function baselineReader(repo: string, base: string, scope: Scope) {
           const slash = path.indexOf('/', prefix.length);
           return slash < 0 ? path : path.slice(0, slash + 1);
         }))];
-    return { directory, needle, offset, entries: entries.slice(offset, offset + 40),
+    const page = entries.slice(offset, offset + 40);
+    return { directory, needle, offset, entries: page,
+      previews: needle ? page.map(path => preview(path, needle)) : undefined,
       next: entries.length > offset + 40 ? offset + 40 : undefined };
   }
   function inspect(actions: Static<typeof inspections>) {
     const pages: ReturnType<typeof browse>[] = [];
+    const ranges: ReadRange[] = [];
     for (const op of actions) {
       if (op.kind === 'read') read(op.paths);
+      else if (op.kind === 'range') ranges.push(op);
       else pages.push(browse(op.directory, op.offset, op.kind === 'search' ? op.needle : undefined));
     }
+    readRanges(ranges);
     return pages;
   }
   function evidence() {
@@ -208,9 +293,15 @@ export function baselineReader(repo: string, base: string, scope: Scope) {
         return `${i + 1} ${line}`;
       }),
     }));
+    for (const [path, rows] of partial) {
+      numbered.push({ path, lines: [...rows].sort(([a], [b]) => a - b).map(([n, line]) => {
+        if (line.trim()) refs.set(`${path}:${n}`, line);
+        return `${n} ${line}`;
+      }) });
+    }
     return { files: numbered, refs };
   }
-  return { paths, read, files, sources, skipped, browse, inspect, evidence };
+  return { paths, read, readRanges, readRefs, snapshot, files, sources, skipped, browse, inspect, evidence };
 }
 
 export async function investigate(

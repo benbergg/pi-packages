@@ -137,8 +137,8 @@ export function coordinator(input: {
         job.reason = result.reason;
         job.status = 'blocked';
       } else {
-        reader.read([...new Set(result.evidence.map(ref => ref.slice(0, ref.lastIndexOf(':'))))]);
-        state.paths = [...reader.files.keys()];
+        reader.readRefs(result.evidence);
+        Object.assign(state, reader.snapshot());
         job.report = result;
         job.status = 'reported';
       }

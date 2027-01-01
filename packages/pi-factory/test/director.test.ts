@@ -35,6 +35,7 @@ function setup(t: TestContext, replies: unknown[], budget = 12) {
   for (let i = 0; i < 101; i++)
     writeFileSync(join(repo, 'a', `${String(i).padStart(3, '0')}.ts`), 'const timer = 1000');
   writeFileSync(join(repo, 'z/query.ts'), 'const indexed = true');
+  writeFileSync(join(repo, 'z/large.ts'), ['x'.repeat(60000), 'y'.repeat(60000), 'before', 'target()', 'after', '   ', 'HIDDEN'].join('\n'));
   git(repo, 'init', '-q');
   git(repo, 'add', '.');
   git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@test', 'commit', '-qm', 'base');
@@ -216,6 +217,45 @@ test('中期核验不能侵占收尾，证伪及目标映射不能伪造', async
   assert.match(y.prompts[2], /排除路线必须引用/);
 });
 
+test('大文件检索仅定位；相邻区间合并不突破恢复上限，空行和未读行不可引用', t => {
+  const { repo, base } = setup(t, []);
+  const path = 'z/large.ts';
+  const reader = baselineReader(repo, base, fullScope);
+  reader.read([path]);
+  assert.equal(reader.files.size, 0);
+  const page = reader.browse('.', 0, 'target()');
+  assert.deepEqual(page.previews, [{ path, hits: [4], lines: ['3 before', '4 target()', '5 after'] }]);
+  assert.equal(reader.evidence().refs.size, 0);
+  reader.readRanges([{ path, start: 1, end: 2 }]);
+  assert.equal(reader.evidence().refs.size, 0);
+  reader.readRanges([{ path, start: 1, end: 1 }, { path, start: 2, end: 4 }, { path, start: 4, end: 6 }]);
+  const restored = baselineReader(repo, base, fullScope);
+  restored.readRanges(reader.snapshot().ranges, true);
+  assert.deepEqual([...restored.evidence().refs.keys()], [1, 2, 3, 4, 5].map(n => `${path}:${n}`));
+  const restricted = baselineReader(repo, base, { read: ['a'], send: ['a'] });
+  assert.deepEqual(restricted.browse('.', 0, 'target()').entries, []);
+  assert.throws(() => restricted.readRanges(reader.snapshot().ranges, true), /未授权/);
+});
+
+test('分段断点不扩读，恢复呈现新增证据、目标缺口和调查的复核成本', async t => {
+  const path = 'z/large.ts';
+  const ref = `${path}:4`;
+  const progress = [{ target: targets[0], status: 'verified', evidence: [ref], finding: '已核实调用入口' }];
+  const x = setup(t, [inspect({ kind: 'range', path, start: 4, end: 4 }), new Error('中断'),
+    { ...inspect({ kind: 'list', directory: '.' }), progress }, candidate(ref), clean], 8);
+  await assert.rejects(x.f.design(goal), /中断/);
+  const result = await x.open().design(goal);
+  assert.ok('result' in result && result.result.handoff);
+  const context = (i: number) => JSON.parse(x.prompts[i].split('\n').at(-1)!);
+  assert.deepEqual(context(2).files, [{ path, lines: ['4 target()'] }]);
+  assert.deepEqual(context(2).latest, [{ firstRef: ref, added: 1 }]);
+  assert.equal(context(2).budget.revisionPairsIfSubmitNow, 2);
+  assert.equal(context(2).budget.revisionPairsAfterOneInspect, 1);
+  assert.deepEqual(context(3).progress, progress);
+  assert.deepEqual(context(3).targetsToCheck, [targets[1]]);
+  assert.doesNotMatch(x.prompts.join(''), /HIDDEN/);
+});
+
 test('候选先落盘，反查中断需显式恢复，不重新调查或综合', async t => {
   const x = setup(t, [initial, candidate(), new Error('断开'), clean], 4);
   await assert.rejects(x.f.design(goal), /断开/);
@@ -227,7 +267,8 @@ test('候选先落盘，反查中断需显式恢复，不重新调查或综合',
 });
 
 test('权限收窄后清除旧候选、报告、线索及正文，越权读取在本地拒绝', async t => {
-  const x = setup(t, [read('z/query.ts'), candidate('z/query.ts:1', 'PRIVATE'), new Error('中断'),
+  const x = setup(t, [inspect({ kind: 'range', path: 'z/query.ts', start: 1, end: 1 },
+    { kind: 'search', directory: '.', needle: 'indexed' }), candidate('z/query.ts:1', 'PRIVATE'), new Error('中断'),
     initial, candidate(), clean]);
   await assert.rejects(x.f.design(goal), /中断/);
   const scope = { read: ['a'], send: ['a'] };

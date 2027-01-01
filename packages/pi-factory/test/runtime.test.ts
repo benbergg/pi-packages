@@ -7,8 +7,20 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { isolated } from '../src/session.ts';
+import { isolated, responseText } from '../src/session.ts';
 import { runProbe } from '../src/verification.ts';
+
+test('Codex 只排除明确的过程块，未标记单答兼容，歧义答复不拼接', () => {
+  const block = (text: string, phase?: string) => ({ type: 'text' as const, text,
+    textSignature: phase && JSON.stringify({ v: 1, id: 'msg', phase }) });
+  const progress = block('{"kind":"inspect"}', 'commentary');
+  const final = block('{"kind":"report"}', 'final_answer');
+  assert.equal(responseText([progress, { type: 'thinking', thinking: '' }, final]), final.text);
+  assert.equal(responseText([block('{}')]), '{}');
+  assert.throws(() => responseText([progress]), /唯一答案/);
+  assert.throws(() => responseText([final, final]), /唯一答案/);
+  assert.throws(() => responseText([block('{}'), final]), /唯一答案/);
+});
 
 test('三种 SDK 角色不加载工作目录中的扩展、间接工具或 Shell', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-isolation-'));

@@ -6,6 +6,7 @@ import {
   type ExtensionContext,
   type ResourceLoader,
 } from '@earendil-works/pi-coding-agent';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { Role } from './plan.ts';
 
 export type Model = NonNullable<ExtensionContext['model']>;
@@ -61,6 +62,22 @@ export async function isolated(cwd: string, model: Model, role: Role, charge: ()
   return session;
 }
 
+// Pi's getLastAssistantText concatenates progress messages and the final answer.
+export function responseText(content: AssistantMessage['content']) {
+  const answers: string[] = [];
+  for (const block of content) {
+    if (block.type !== 'text' || !block.text.trim()) continue;
+    const signature = block.textSignature;
+    if (signature?.startsWith('{')) {
+      const meta = JSON.parse(signature);
+      if (meta.v === 1 && typeof meta.id === 'string' && meta.phase === 'commentary') continue;
+    }
+    answers.push(block.text);
+  }
+  if (answers.length !== 1) throw new Error(`模型回复须有唯一答案，收到 ${answers.length} 个非过程文本块`);
+  return answers[0];
+}
+
 export async function request(
   cwd: string,
   model: Model,
@@ -84,7 +101,7 @@ export async function request(
     if (last?.role !== 'assistant' || last.stopReason !== 'stop') {
       throw new Error((last?.role === 'assistant' && last.errorMessage) || '模型未正常完成');
     }
-    return session.getLastAssistantText() ?? '';
+    return responseText(last.content);
   } finally {
     signal.removeEventListener('abort', stop);
     await stopping;

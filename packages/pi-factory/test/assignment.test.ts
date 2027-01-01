@@ -19,6 +19,7 @@ function setup(t: TestContext, replies: object[]) {
   mkdirSync(join(repo, 'src'));
   writeFileSync(join(repo, 'src/a.ts'), 'baseline');
   writeFileSync(join(repo, 'private.ts'), 'PRIVATE');
+  writeFileSync(join(repo, 'src/b.ts'), 'HIDDEN\nneedle\n' + 'x'.repeat(100000));
   git(repo, 'init', '-q');
   git(repo, 'add', '.');
   git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@test', 'commit', '-qm', 'base');
@@ -231,6 +232,38 @@ test('固定提交取证，末次仅能汇报，伪造引用和越过子预算�
   z.input.remaining = () => 3;
   await assert.rejects(runAssignment(z.input), /预留|保留/);
   assert.equal(z.job.used, 0);
+});
+
+test('成员分段取证只向主控交接引用行，异构复核按原始行号核实', async t => {
+  const x = research(t, 10);
+  const path = 'src/b.ts';
+  const evidence = [`${path}:2`];
+  const part = { kind: 'inspect', actions: [{ kind: 'range', path, start: 2, end: 2 }] };
+  x.crew.send = async (job, prompt, _, charge) => {
+    charge();
+    assert.doesNotMatch(prompt, /HIDDEN/);
+    if (job.mode === 'challenge') assert.match(prompt, /"src\/b.ts:2":"needle"/);
+    else if (job.used === 1) return JSON.stringify(part);
+    return JSON.stringify({ ...report, evidence });
+  };
+  const actions = [delegate(assign('入口')), delegate(accept('T1'), { kind: 'assign', job: {
+    mode: 'challenge', model: 'test/b', question: '核实', inputs: [], acceptance: '反例', maxRequests: 1 } }),
+    delegate(accept('T2')), finish, clean];
+  await x.run(async prompt => {
+    assert.doesNotMatch(prompt, /HIDDEN/);
+    return actions.shift()!;
+  });
+  assert.deepEqual(x.jobs.map(j => j.status), ['accepted', 'accepted']);
+  assert.deepEqual(x.state.ranges, [{ path, start: 2, end: 2 }]);
+  const y = setup(t, [part, { ...report, evidence: [`${path}:1`] }]);
+  await assert.rejects(runAssignment(y.input), /未读/);
+});
+
+test('成员同块多份 JSON 不截取、不重试', async t => {
+  const x = setup(t, []);
+  x.crew.send = async (_, _prompt, _signal, charge) => { charge(); return JSON.stringify(read).repeat(2); };
+  await assert.rejects(runAssignment(x.input), SyntaxError);
+  assert.equal(x.job.used, 1);
 });
 
 test('续次调用重新核实模型额度；撤销后的迟到响应不入报告', async t => {
