@@ -82,6 +82,22 @@ test('评测候选被反查否定后，主控可越过首批百项、改查产�
   assert.equal(r.browse('.', 40, 'timer').next, 80);
 });
 
+test('后续浏览不覆盖已查关键词，主控和终审可区分空结果、翻页和重复检索', async t => {
+  const search = (needle: string, offset = 0) => ({ kind: 'search', directory: '.', needle, offset });
+  const x = setup(t, [initial, inspect(search('absent'), search('timer')),
+    inspect(search('timer', 40), search('absent')), inspect({ kind: 'list', directory: 'z' }),
+    candidate(), clean]);
+  await x.f.design(goal);
+  for (const prompt of x.prompts.slice(-2)) {
+    const { pages } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1));
+    assert.equal(pages.length, 4);
+    assert.deepEqual(pages.find((p: { needle?: string }) => p.needle === 'absent').entries, []);
+    assert.deepEqual(pages.filter((p: { needle?: string }) => p.needle === 'timer')
+      .map((p: { offset: number; entries: string[] }) => [p.offset, p.entries[0]]),
+      [[0, 'a/000.ts'], [40, 'a/040.ts']]);
+  }
+});
+
 test('命令恢复待决策：暂缓不发请求，答复后另经授权，按原目标重查不改历史', async t => {
   const { f, root, repo, open } = setup(t, [initial, { kind: 'askUser', targets, question: '先优化哪项？',
     options: [{ outcome: '吞吐', impact: '增加内存' }, { outcome: '内存', impact: '吞吐降低' }], related: [] }]);

@@ -189,7 +189,7 @@ export function baselineReader(repo: string, base: string, scope: Scope) {
           const slash = path.indexOf('/', prefix.length);
           return slash < 0 ? path : path.slice(0, slash + 1);
         }))];
-    return { directory, needle, entries: entries.slice(offset, offset + 40),
+    return { directory, needle, offset, entries: entries.slice(offset, offset + 40),
       next: entries.length > offset + 40 ? offset + 40 : undefined };
   }
   function inspect(actions: Static<typeof inspections>) {
